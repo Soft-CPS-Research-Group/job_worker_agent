@@ -29,6 +29,14 @@ Default release owner: [@calofonseca](https://github.com/calofonseca).
    - `calof/job_worker_agent:latest` from `main`
    - `calof/job_worker_agent:vX.Y.Z` from release tags
 
+## v0.7.0 — one worker control API
+
+All executors poll `/api/agent/status/{job_id}`. Orchestrator 1.4.0 or newer is required; the temporary `WORKER_EXECUTION_API_V1` setting was removed. Attempt isolation, result publication and Union transfers remain compatible.
+
+## v0.6.1 — transition to the agent status endpoint
+
+Introduced opt-in polling on the agent control plane to support the server-first upgrade from the legacy status route. This option was superseded by 0.7.0.
+
 ## v0.6.0 - 2026-10-23
 
 Docker workers advertise `attempt_artifacts_v1`. When the orchestrator supplies

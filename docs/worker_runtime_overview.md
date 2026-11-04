@@ -18,7 +18,8 @@ worker service.
 3. **Run the job via executor:**
    - `docker` executor: launches the configured image with the shared directory
      mounted at `/data`.
-   - `deucalion` executor: submits an Slurm job via SSH (`sbatch`) and runs the
+   - `union` executor: stages inputs in object storage and runs the selected job image remotely; see [Union setup and recovery](#union-inesc-tec-mode).
+   - `deucalion` executor: submits a Slurm job via SSH (`sbatch`) and runs the
      payload command through Singularity (`.sif`) on Deucalion (`run` by default,
      optional `exec` override).
 4. **Stream/sync logs:** logs are persisted at
@@ -33,7 +34,7 @@ worker service.
    - The worker includes `container_id`, `container_name`, and `exit_code` when
      available.
 6. **Cooperative stop/cancel:** when configured with a positive
-   `status_poll_interval`, the worker polls `GET /status/<job_id>`.
+   `status_poll_interval`, the worker polls `GET /api/agent/status/<job_id>`.
    - If the response JSON contains `{"status": "stop_requested"}` the
      worker stops the container and reports `status="stopped"`.
    - If the response JSON contains `{"status": "canceled"}` the
@@ -47,7 +48,7 @@ persisted to `<shared_dir>/jobs/<job_id>/logs/<job_id>.log`.
 
 ## Job payload contract
 
-Responses from `/api/agent/next-job` must include:
+A dispatch payload contains these fields:
 
 - `job_id` *(str, required)* – unique identifier for the job.
 - `config_path` *(str, required)* – path within the shared directory that the
@@ -60,8 +61,7 @@ Responses from `/api/agent/next-job` must include:
 - `volumes` *(list, optional)* – explicit volume mappings.
 - `env` *(dict, optional)* – environment variables to pass to the container.
 
-Extra fields are ignored by the worker but are preserved when reporting status
-updates.
+When the server provides an attempt number and token, echo them on status updates. A superseded attempt cannot publish against a new one. For Docker jobs with isolated attempt output, use the supplied working directory rather than constructing paths from the job ID.
 
 ## Docker execution details
 
@@ -70,11 +70,85 @@ updates.
 - **Command:** provided by payload or `--config /data/<config_path> --job_id <job_id>`.
 - **Volume:** provided by payload or the shared directory is mounted read/write to `/data`.
 - **GPU support:** enable with `WORKER_ENABLE_GPU=true` on GPU-capable hosts.
-  When enabled, the worker retries without GPUs if allocation fails.
+  Set `WORKER_REQUIRE_GPU=true` to fail instead of falling back to CPU.
 - **Container name:** `job_<worker_id>_<job_name_forced_snake_case>_<job_id[:8]>`.
 - **Labels:** `opeva.worker_id` and `opeva.job_id` are attached to each job container.
 - **Log file:** `<shared_dir>/jobs/<job_id>/logs/<job_id>.log` (directories are
   created automatically).
+
+## Union INESC TEC mode
+
+The Union bridge uses the dedicated `Dockerfile.union` image. It packages the
+resolved config and referenced datasets, uploads them to Union object storage,
+and launches a two-container task: the worker runner as primary and the
+selected Algorithms image as a one-GPU sidecar. Logs, progress and final
+artifacts are synchronized back into the existing shared job directory.
+When the Algorithms process starts, the sidecar records the assigned GPU model
+once and includes it in active-job heartbeats for the host details UI.
+
+Example settings for a Union bridge (use the endpoint, project, credentials and published runner image selected for your installation):
+
+```bash
+WORKER_ID=union-inesctec
+WORKER_EXECUTOR=union
+WORKER_MAX_ACTIVE_JOBS=10
+UNION_AUTH_MODE=device_flow
+UNION_OBJECT_STORE_CA_FILE=/run/secrets/union_object_store_ca.pem
+UNION_ENDPOINT=dns:///inesctec.hosted.unionai.cloud
+UNION_ORG=inesctec
+UNION_PROJECT=humanise-energaize
+UNION_DOMAIN=development
+UNION_RUNNER_IMAGE=calof/job_worker_agent:union-latest
+UNION_GPU_COUNT=1
+UNION_RUN_TIMEOUT_SECONDS=2592000
+UNION_ARTIFACT_REFRESH_ATTEMPTS=6
+UNION_UNREACHABLE_GRACE_SECONDS=900
+UNION_RETRY_MAX_BACKOFF_SECONDS=60
+UNION_AUTH_VERIFY_INTERVAL_SECONDS=300
+UNION_MAX_CONCURRENT_RECOVERIES=1
+UNION_RECOVERY_MIN_FREE_GIB=20
+UNION_RECOVERY_UNKNOWN_SIZE_MULTIPLIER=4
+UNION_RECOVERY_RETRY_INTERVAL_SECONDS=60
+```
+
+`UNION_OBJECT_STORE_CA_FILE` is used only for S3 artifact traffic. Set the
+separate optional `UNION_CONTROL_PLANE_CA_FILE` only if the Union API endpoint
+itself uses a private CA.
+
+Runtime state is persisted atomically at
+`jobs/<job_id>/.worker/union.json`. Restarting the bridge recovers an existing
+run by deterministic job/attempt ID, including a restart during upload or
+submission. Temporary Union control-plane failures use bounded exponential
+backoff and keep the job in `setup` or `running`; they do not create a second
+run. Result installation, remote cleanup and final orchestrator acknowledgment
+are persisted as separate idempotent steps. Successful remote compute moves
+the job to `recovering`; transfer failures keep retrying without rerunning
+Algorithms. A separate recovery limiter defaults to one result at a time;
+recovering jobs remain active within the worker's ten total slots. Expired
+signed URLs are refreshed and retried. Manual recovery requests are also
+persisted on shared storage so an orchestrator restart cannot lose them.
+Before download, compressed and uncompressed artifact metadata is checked
+against local free space plus a reserve. Final log merging streams large logs
+without loading them entirely into bridge memory, and extracted files are moved
+into place without creating another complete result copy.
+After every successful job, the worker writes
+`jobs/<job_id>/.worker/result-storage.json` with installed byte/file totals
+split into KPIs, time series, checkpoints, logs and other files. Union jobs
+also record the downloaded archive size. The manifest is rebuilt from the
+installed job directory if Union recovery resumes after the artifact was
+already installed.
+Union recovery state retains the dispatch attempt fields in its mode-`0600`
+state file so terminal delivery remains fenced after a bridge restart.
+In `device_flow` mode the Flyte keyring must be mounted from a persistent Docker
+volume. The worker refreshes stored credentials automatically and advertises a
+browser URL/code in heartbeat telemetry only when user authentication is needed.
+The same hook covers refresh failure during run monitoring: the remote run is
+left intact, UI authentication is requested, and the blocked reconciliation
+call resumes after login. Authenticated sessions are also verified periodically;
+the SDK reuses the persistent refresh token unless interactive login is truly
+required.
+API-key mode remains available by setting `UNION_AUTH_MODE=api_key` and mounting
+`FLYTE_API_KEY_FILE`. Secrets and CA files must not be baked into either image.
 
 ## Deucalion execution details
 
@@ -113,6 +187,8 @@ updates.
   (account/partition/time/cpus/mem/gpus/modules/sif_path/required_paths/
   command_mode/datasets/sif_image/sif_version).
 
+For a configured cluster, start the SSH/Slurm agent with the [Deucalion Compose file](../docker-compose.deucalion.yml).
+
 ## CLI & configuration inputs
 
 The CLI front-end (`worker_agent.cli:main`) accepts the following arguments and
@@ -134,19 +210,56 @@ reads matching environment variables:
 Setting `--status-poll-interval 0` disables cooperative cancellation checks but
 all other reporting remains intact.
 
-Deucalion mode requires SSH settings and Slurm defaults via environment:
-`DEUCALION_SSH_*`, `DEUCALION_SIF_PATH`, optional
-`DEUCALION_SIF_BUILD_MODE` (default `slurm`),
-`DEUCALION_SIF_BUILD_RETRIES` / `DEUCALION_SIF_BUILD_RETRY_BACKOFF` for
-transient Docker Hub/network failures, `DEUCALION_SIF_COMMAND_MODE`,
-`DEUCALION_UNKNOWN_STATE_TIMEOUT_SECONDS`, and optional `DEUCALION_SLURM_*`.
+Deucalion-only variables:
+
+| Variable | Description |
+|----------|-------------|
+| `DEUCALION_SSH_HOST` / `DEUCALION_SSH_USER` | SSH endpoint for Deucalion login node. |
+| `DEUCALION_SSH_PORT` | SSH port (default `22`). |
+| `DEUCALION_SSH_KEY_PATH` | Path inside container to private key (recommended mount RO). |
+| `DEUCALION_SSH_KNOWN_HOSTS` | Path inside container to known_hosts file (recommended mount RO). |
+| `DEUCALION_REMOTE_ROOT` | Remote root directory (default `/projects/F202508843CPCAA0/tiagocalof`). |
+| `DEUCALION_SIF_REPOSITORY` | OCI repository containing pre-built SIF artifacts (default `calof/opeva_simulator_sif`). |
+| `DEUCALION_SIF_REGISTRY` | OCI registry host for SIF artifacts (default `docker.io`). |
+| `DEUCALION_SIF_REMOTE_CACHE_DIR` | Remote versioned cache directory for downloaded `.sif` files (default `<remote_root>/images/cache`). |
+| `DEUCALION_SIF_LOCAL_CACHE_DIR` | Local worker cache directory for pulled artifacts (default `/tmp/opeva_sif_artifacts`). |
+| `DEUCALION_SIF_PULL_TIMEOUT_SECONDS` | Timeout for each ORAS pull attempt (default `1800`). |
+| `DEUCALION_SIF_PULL_RETRIES` | Retry count for transient artifact pull failures (default `3`). |
+| `DEUCALION_SIF_PULL_RETRY_BACKOFF` | Base backoff seconds for SIF pull retries (default `5`). |
+| `DEUCALION_SIF_LOCK_WAIT_TIMEOUT_SECONDS` | Max wait for remote per-tag lock acquisition (default `900`). |
+| `DEUCALION_SIF_LOCK_POLL_INTERVAL` | Poll interval while waiting for remote lock (default `2`). |
+| `DEUCALION_SIF_LOCK_STALE_SECONDS` | Age after which stale lock directories are cleaned up (default `1800`). |
+| `DEUCALION_SIF_PATH` | Optional legacy override path; normally the worker computes a versioned cache path from image tag. |
+| `DEUCALION_SIF_COMMAND_MODE` | Singularity mode (`run` or `exec`). Default: `run`. |
+| `DEUCALION_CONTAINER_WORKDIR` | Working directory inside container for Singularity actions (default `/app`). |
+| `DEUCALION_DATASET_COPY_RETRIES` | Retries for dataset SCP sync (default `3`). |
+| `DEUCALION_DATASET_COPY_RETRY_BACKOFF` | Base backoff seconds for dataset copy retries (default `2.0`). |
+| `DEUCALION_DATASET_COPY_TIMEOUT_SECONDS` | Timeout for directory dataset copy (default `1800`). |
+| `DEUCALION_POLL_INTERVAL` | Slurm state poll interval in seconds (default `10`). |
+| `DEUCALION_SYNC_INTERVAL` | Remote log sync interval in seconds (default `15`). |
+| `DEUCALION_UNREACHABLE_GRACE_SECONDS` | Grace window before failing unreachable jobs (default `900`). |
+| `DEUCALION_UNKNOWN_STATE_TIMEOUT_SECONDS` | Max seconds to tolerate continuous `UNKNOWN` state before failing (`300`). |
+| `DEUCALION_SLURM_ACCOUNT_CPU/GPU` | Default Slurm accounts (`f202508843cpcaa0x` / `f202508843cpcaa0g`). |
+| `DEUCALION_SLURM_PARTITION_CPU/GPU` | Default partitions (`normal-x86` / `normal-a100-80`). |
+| `DEUCALION_SLURM_TIME` | Default time limit, e.g. `04:00:00`. |
+| `DEUCALION_SLURM_CPUS_PER_TASK` | Default CPU cores per task. |
+| `DEUCALION_SLURM_MEM_GB` | Default memory in GB. |
+| `DEUCALION_SLURM_GPUS` | Default GPU count (`0` means CPU job). |
+
+Per-job overrides in YAML (`execution.deucalion`) support:
+- `command_mode: run|exec` (default `run`)
+- `datasets: [datasets/...,...]` (relative to shared root; copied to
+  `<remote_root>/datasets/...` only when missing)
+- existing keys: `account`, `partition`, `time`, `cpus_per_task`, `mem_gb`,
+  `gpus`, `modules`, `sif_path`, `required_paths`
+
 
 ## Job Orchestrator expectations
 
 - `/api/agent/heartbeat` and `/api/agent/job-status` should be idempotent.
 - `/api/agent/next-job` must respond quickly; long-polling should either be
   implemented on the orchestrator or via short poll intervals on the worker.
-- `/status/<job_id>` should return `404` when the job is unknown and include a
+- `/api/agent/status/<job_id>` should return `404` when the job is unknown and include a
   JSON object with at least a `status` field when known.
 - Orchestrator should ensure that the referenced config files exist on the shared
   filesystem prior to assigning a job.
@@ -155,10 +268,10 @@ transient Docker Hub/network failures, `DEUCALION_SIF_COMMAND_MODE`,
 
 Every heartbeat includes:
 
-- `executor` – `docker` or `deucalion`
+- `executor` – `docker`, `union` or `deucalion`
 - `worker_version` – package/app version string
 - `active_job_id` – currently active job id (or `null`)
-- `active_job_count` – number of active jobs on this worker (currently `0` or `1`)
+- `active_job_count` – number of active jobs on this worker (Union can run several jobs concurrently)
 - `last_job_id` – latest job seen by this worker
 - `last_terminal_status` – last terminal status emitted by this worker
 

@@ -1,114 +1,29 @@
-# Laptop Worker Notes
+# Worker do portátil
 
-Notas rapidas para usar o `tiago-laptop` como worker local com GPU.
+O portátil usa o executor Docker. Precisa de chegar ao Orchestrator pela VPN e de montar por NFS os mesmos ficheiros que o servidor usa para os jobs. A configuração local fica em `.local-worker.env`, fora do Git.
 
-## Configurar uma vez
+## Preparar uma instalação nova
 
-Cria `/home/tiago/dev/job_worker_agent/.local-worker.env` a partir do exemplo:
+A partir da raiz do repositório, cria o ficheiro **apenas se ainda não existir**:
 
-```bash
-cd /home/tiago/dev/job_worker_agent
-cp .local-worker.env.example .local-worker.env
+```sh
+test -e .local-worker.env || cp .local-worker.env.example .local-worker.env
 ```
 
-Valores esperados:
+Revê o [exemplo](../.local-worker.env.example) antes de arrancar. Para o portátil do Tiago, o perfil usado no teste foi `VPN_CONNECTION="softcps - TCP"`. Usa o nome exato do perfil NetworkManager autorizado para o NFS. Confirma `WORKER_ID`, `OPEVA_SERVER`, `NFS_SERVER`, `NFS_EXPORT` e `MOUNT_POINT`. Em `WORKER_AGENT_IMAGE` usa uma revisão publicada do agente; `WORKER_JOB_IMAGE` é a imagem de execução por omissão. Não substituas um ficheiro privado já configurado pelos valores do exemplo.
 
-```bash
-WORKER_ID=tiago-laptop
-OPEVA_SERVER=http://193.136.62.78:8011
-NFS_SERVER=193.136.62.78
-NFS_EXPORT=/opt/opeva_shared_data
-MOUNT_POINT=/mnt/opeva_shared
-NFS_MOUNT_OPTS=vers=4.1,proto=tcp,port=2049
-VPN_CONNECTION=deinet
-VPN_REQUIRED=1
-VPN_WATCHDOG=1
-VPN_TARGET=193.136.62.78
-WORKER_AGENT_IMAGE=calof/job_worker_agent:<published-0.7.0-commit>
-WORKER_JOB_IMAGE=calof/opeva_simulator:latest
-WORKER_EXECUTOR=docker
-WORKER_ENABLE_GPU=true
-WORKER_REQUIRE_GPU=true
-WORKER_REMAP_DATA_VOLUME=true
-SHUTDOWN_TIMEOUT=900
-PULL_BEFORE_START=0
-```
+Para jobs que exigem GPU, ativa `WORKER_ENABLE_GPU=true` e `WORKER_REQUIRE_GPU=true`. Confirma que o Docker consegue usar a GPU antes de aceitar trabalho.
 
-Antes de servir jobs, confirma que Docker ve a GPU:
+## Arrancar, verificar e parar
 
-```bash
-docker run --rm --gpus all nvidia/cuda:12.4.1-base-ubuntu22.04 nvidia-smi
-```
+Executa os comandos na raiz do repositório. O [helper](../scripts/local_worker.sh) usa o perfil configurado, monta o export e inicia o worker. Com o watchdog ativo tenta recuperar a ligação; isso não garante que um job sobreviva a uma queda da VPN.
 
-## Comandos do dia-a-dia
-
-Por o laptop a servir:
-
-```bash
-cd /home/tiago/dev/job_worker_agent
+```sh
 sudo scripts/local_worker.sh serve
-```
-
-O `serve` tenta subir a VPN `VPN_CONNECTION` via NetworkManager se ela nao
-estiver ativa, monta o NFS e arranca um watchdog leve. O watchdog verifica
-periodicamente VPN/NFS e tenta recuperar a ligacao sem depender da sessao
-grafica.
-
-Ver estado do worker e mount:
-
-```bash
 sudo scripts/local_worker.sh status
-```
-
-Ver logs do worker:
-
-```bash
 sudo scripts/local_worker.sh logs
 ```
 
-Parar de forma controlada:
+Para testar o NFS separadamente, usa `sudo scripts/local_worker.sh mount` e confirma a montagem com `findmnt --mountpoint /mnt/opeva_shared` (ajusta se alteraste `MOUNT_POINT`). Se o servidor recusar o acesso, verifica o perfil VPN, o endereço de origem e a autorização do export. Um worker visível na lista de hosts pode continuar sem acesso aos ficheiros.
 
-```bash
-sudo scripts/local_worker.sh stop
-```
-
-O `stop` normal:
-
-- deixa de aceitar jobs novos;
-- se estiver idle, sai logo;
-- se estiver a correr um job, deixa acabar;
-- publica o estado final no orchestrator;
-- desmonta o NFS no fim.
-
-Abortar imediatamente:
-
-```bash
-sudo scripts/local_worker.sh stop --force
-```
-
-Usa `stop --force` so quando quiseres matar o job atual. Esse caminho marca o job como `failed` com `error="force-stop"`.
-
-Se quiseres montar/desmontar sem arrancar o worker:
-
-```bash
-sudo scripts/local_worker.sh mount
-sudo scripts/local_worker.sh umount
-```
-
-Subir apenas a VPN:
-
-```bash
-sudo scripts/local_worker.sh vpn
-```
-
-## Notas importantes
-
-- O orchestrator deployed tem de ter `tiago-laptop` em `AVAILABLE_HOSTS`.
-- O laptop tem de conseguir chegar ao orchestrator pela VPN em `OPEVA_SERVER`.
-- O NFS tem de montar corretamente; sem NFS o worker ate pode aparecer online, mas os jobs nao vao ver configs/results/logs corretamente.
-- A VPN tem de estar guardada no NetworkManager como ligacao de sistema/headless.
-  Se os secrets estiverem presos ao user keyring da sessao grafica, o `serve`
-  vai falhar ao executar `nmcli connection up`.
-- `WORKER_REQUIRE_GPU=true` evita fallback silencioso para CPU.
-
-The worker uses the current control API without a compatibility environment flag. Pin a published image digest/commit in the private local environment. If NFS returns access denied, compare the current VPN source address with the server export ACL; the VPN may use 10.4.* rather than the older 10.8.* range.
+Para parar, usa `sudo scripts/local_worker.sh stop` e verifica o estado antes de desligar a VPN. A paragem normal pede ao worker que deixe de aceitar jobs e aguarda o trabalho ativo até ao limite configurado. Reserva `stop --force` para interromper deliberadamente a execução.
