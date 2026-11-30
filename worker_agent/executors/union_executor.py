@@ -596,6 +596,7 @@ class UnionExecutor(BaseExecutor):
                 job_id,
                 str(job["config_path"]),
                 archive_path,
+                **({"source_bundle": job["source_bundle"]} if job.get("source_bundle") else {}),
             )
             self._append_log(
                 self.runtime._prepare_log_file(job_id),
@@ -775,6 +776,8 @@ class UnionExecutor(BaseExecutor):
             "recovery_status": state.get("recovery_status"),
             "recovery_attempts": state.get("recovery_attempts", 0),
         }
+        if state.get("verified_source_sha256"):
+            details["verified_source_sha256"] = state["verified_source_sha256"]
         if isinstance(state.get("result_storage"), dict):
             details["result_storage"] = state["result_storage"]
         return details
@@ -861,6 +864,7 @@ class UnionExecutor(BaseExecutor):
             "running",
             details={
                 "executor_stage": "union:running",
+                "verified_source_sha256": state.get("verified_source_sha256"),
                 "started_at": started_at,
                 "gpu_model": state.get("gpu_model"),
                 "union_run_id": state.get("run_name"),
@@ -909,6 +913,9 @@ class UnionExecutor(BaseExecutor):
             state["runner_phase"] = phase
             self.runtime._update_active_job(job_id, phase=f"union:{phase}", status="setup")
         elif kind == "started":
+            bundle = (state.get("job_payload") or {}).get("source_bundle")
+            if bundle and event.get("verified_source_sha256") == bundle["id"].removeprefix("sha256:"):
+                state["verified_source_sha256"] = event["verified_source_sha256"]
             started_at = float(event.get("started_at") or event.get("timestamp") or self.now_fn())
             gpu_model = _normalize_gpu_model(event.get("gpu_model"))
             self._record_started(state, started_at=started_at, gpu_model=gpu_model, source="event")
@@ -1438,7 +1445,8 @@ class UnionExecutor(BaseExecutor):
                 )
                 if state.get("compute_succeeded"):
                     self._set_recovering(state, "installing")
-                merge_job_results(extracted, Path(self.runtime.shared_dir), job_id)
+                merge_job_results(extracted, Path(self.runtime.shared_dir), job_id,
+                                  source_trial=bool((state.get("job_payload") or {}).get("source_bundle")))
                 state["result_storage"] = write_result_storage_manifest(
                     self._job_dir(job_id),
                     transferred_bytes=int(artifact.get("size") or archive_path.stat().st_size),

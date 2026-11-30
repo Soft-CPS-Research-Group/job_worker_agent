@@ -91,12 +91,15 @@ def artifact_signer_run_name(job_id: str, nonce: int | None = None) -> str:
     return f"opeva-sign-{hashlib.sha256(identity.encode('utf-8')).hexdigest()[:19]}"
 
 
-def _algorithms_wrapper(job_id: str, command: str, setup_timeout: int) -> str:
+def _algorithms_wrapper(job_id: str, command: str, setup_timeout: int, source_id=None) -> str:
     tokens = shlex.split(command)
     if tokens and tokens[0] == "python":
         algorithm_command = tokens
     else:
         algorithm_command = ["python", "run_experiment.py", *tokens]
+    if source_id:
+        algorithm_command = ["python", "-I", "/data/.opeva/source_trial.py",
+                             source_id.removeprefix("sha256:"), job_id, *tokens]
     command_text = " ".join(shlex.quote(token) for token in algorithm_command)
     marker_root = "/data/.opeva"
     gpu_model_path = marker_root + "/gpu.model"
@@ -136,7 +139,7 @@ if [ -n "$gpu_model" ]; then
 fi
 {command_text} >> {shlex.quote(log_path)} 2>&1 &
 child=$!
-touch {shlex.quote(marker_root + '/algorithm.started')}
+{":" if source_id else "touch " + shlex.quote(marker_root + '/algorithm.started')}
 while kill -0 "$child" 2>/dev/null; do
   if [ -f {shlex.quote(marker_root + '/cancel')} ]; then
     kill -TERM "$child" 2>/dev/null || true
@@ -421,6 +424,9 @@ class FlyteUnionClient:
             "OPEVA_OBJECT_STORE_CA_B64": ca_b64,
             "PYTHONUNBUFFERED": "1",
         }
+        source_id = (job.get("source_bundle") or {}).get("id")
+        if source_id:
+            runner_env["OPEVA_SOURCE_ID"] = source_id
         algorithm_env = {
             **{str(key): str(value) for key, value in dict(job.get("env") or {}).items()},
             "PYTHONUNBUFFERED": "1",
@@ -442,7 +448,7 @@ class FlyteUnionClient:
                     image=job_image,
                     image_pull_policy="Always",
                     command=["bash", "-lc"],
-                    args=[_algorithms_wrapper(job_id, command, self.config.setup_timeout_seconds)],
+                    args=[_algorithms_wrapper(job_id, command, self.config.setup_timeout_seconds, source_id)],
                     env=[V1EnvVar(name=key, value=value) for key, value in algorithm_env.items()],
                     volume_mounts=[volume_mount],
                     resources=V1ResourceRequirements(

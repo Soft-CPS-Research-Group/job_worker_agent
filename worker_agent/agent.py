@@ -692,7 +692,12 @@ class WorkerAgent:
     # ------------------------------------------------------------------
     # Shared helpers
     def _capabilities(self) -> list[str]:
-        return [*_WORKER_CAPABILITIES, *(['attempt_artifacts_v1'] if self.executor == 'docker' else [])]
+        caps = list(_WORKER_CAPABILITIES)
+        if self.executor == "docker":
+            caps.append("attempt_artifacts_v1")
+        if self.executor == "union":
+            caps.append("algorithms_source_v1")
+        return caps
 
     def _artifact_directory(self, job_id: str) -> Path:
         with self._state_lock:

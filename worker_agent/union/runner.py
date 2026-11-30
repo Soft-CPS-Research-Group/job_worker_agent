@@ -251,7 +251,7 @@ def _archive_job(data_root: Path, job_id: str, output: Path) -> tuple[int, int]:
         raise FileNotFoundError(f"Job directory was not created: {job_dir}")
     unpacked_size, file_count = _job_tree_stats(job_dir)
     with tarfile.open(output, "w:gz") as archive:
-        archive.dereference = True
+        archive.dereference = not os.environ.get("OPEVA_SOURCE_ID")
         archive.add(job_dir, arcname=f"jobs/{job_id}", recursive=True)
     return unpacked_size, file_count
 
@@ -262,7 +262,7 @@ def _relay_log(log_path: Path, offset: int) -> int:
     with log_path.open("r", encoding="utf-8", errors="replace") as handle:
         handle.seek(offset)
         for line in handle:
-            print(f"[algorithms] {line.rstrip()}", flush=True)
+            print("[algorithms] " + line.rstrip().replace("OPEVA_EVENT_V1=", "[event text] "), flush=True)
         return handle.tell()
 
 
@@ -339,12 +339,30 @@ def run_job() -> int:
             print(f"[union-runner] Input cleanup deferred: {exc}", file=sys.stderr, flush=True)
         input_archive.unlink(missing_ok=True)
 
+        source_id = os.environ.get("OPEVA_SOURCE_ID")
+        if source_id:
+            import shutil
+            (data_root / "datasets").mkdir(exist_ok=True)
+            shutil.copytree("/opt/source-sandbox", marker_dir / "tools")
+            shutil.copyfile(Path(__file__).with_name("source_trial.py"), marker_dir / "source_trial.py")
         input_ready.touch()
         emitter.emit("setup", phase="waiting_for_algorithms_start")
-        _wait_for(started_marker, setup_timeout, "Algorithms process start")
+        deadline = time.monotonic() + setup_timeout
+        while not started_marker.exists():
+            if done_marker.exists():
+                raise RuntimeError("Algorithms exited before its entry point started")
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Timed out waiting for Algorithms process start")
+            time.sleep(1)
         started_at = started_marker.stat().st_mtime
         gpu_model = _read_gpu_model(gpu_model_path)
-        emitter.emit("started", started_at=started_at, **({"gpu_model": gpu_model} if gpu_model else {}))
+        verified = {}
+        if source_id:
+            digest = (marker_dir / "source.verified").read_text()
+            if source_id != "sha256:" + digest:
+                raise ValueError("Missing source launch verification")
+            verified["verified_source_sha256"] = digest
+        emitter.emit("started", started_at=started_at, **verified, **({"gpu_model": gpu_model} if gpu_model else {}))
 
         deadline = time.monotonic() + run_timeout
         next_cancel_probe = 0.0

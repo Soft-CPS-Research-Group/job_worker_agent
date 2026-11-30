@@ -1,4 +1,4 @@
-FROM python:3.11-slim
+FROM python:3.11-slim-trixie
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
@@ -9,8 +9,13 @@ COPY pyproject.toml ./
 COPY worker_agent ./worker_agent
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl tar \
+    && apt-get install -y --no-install-recommends ca-certificates curl tar util-linux libseccomp2 \
     && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /opt/source-sandbox \
+    && cp /usr/bin/setpriv /opt/source-sandbox/ \
+    && ldd /usr/bin/setpriv | awk '/=> \// {print $3}' | xargs -I{} cp -L {} /opt/source-sandbox/ \
+    && cp -L /lib64/ld-linux-x86-64.so.2 /opt/source-sandbox/loader \
+    && python worker_agent/union/source_filter.py /opt/source-sandbox/offline.bpf \
     && pip install --no-cache-dir '.[union]'
 
 # Compose uses this default. Union raw-container tasks replace CMD with the

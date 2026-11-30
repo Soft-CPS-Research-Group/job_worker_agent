@@ -12,6 +12,10 @@ Default release owner: [@calofonseca](https://github.com/calofonseca).
 | Minor | New compatible executor capability or worker contract. | `0.4.x -> 0.5.0` |
 | Major | Breaking CLI, API or executor contract change. | `0.x -> 1.0.0` |
 
+## 0.8.0
+
+Union workers accept frozen source snapshots on an existing Algorithms image. Each trial runs offline under an unprivileged UID, with kernel-enforced filesystem access scoped to its runtime, inputs and output. The worker independently checks the ZIP digest and reports the source that entered the interpreter on the current attempt. Source trials require a Linux node with Landlock ABI 3 or newer, a compatible published image and the matching Union runner.
+
 ## Release Checklist
 
 1. Update `pyproject.toml`.

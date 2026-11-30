@@ -19,7 +19,7 @@ def encode_event(kind: str, sequence: int, payload: Mapping[str, Any] | None = N
 
 def parse_event(line: str) -> dict[str, Any] | None:
     marker = line.find(EVENT_PREFIX)
-    if marker < 0:
+    if marker < 0 or "[algorithms]" in line[:marker]:
         return None
     raw = line[marker + len(EVENT_PREFIX) :].strip()
     try:

@@ -68,12 +68,22 @@ def collect_input_paths(shared_dir: Path, job_id: str, config_path: str) -> list
     return result
 
 
-def create_input_archive(shared_dir: Path, job_id: str, config_path: str, output_path: Path) -> list[str]:
+def create_input_archive(shared_dir: Path, job_id: str, config_path: str, output_path: Path, source_bundle=None) -> list[str]:
     paths = collect_input_paths(shared_dir, job_id, config_path)
+    if source_bundle:
+        paths = [path for path in paths if path.name != "job_info.json"]
     output_path.parent.mkdir(parents=True, exist_ok=True)
     archived: list[str] = []
     with tarfile.open(output_path, "w:gz") as archive:
         archive.dereference = True
+        if source_bundle:
+            import hashlib
+            name = _safe_relative_path(source_bundle["path"])
+            blob = shared_dir / name
+            if (not name.parts or name.parts[0] != ".execution-sources" or not _within(shared_dir, blob)
+                    or "sha256:" + hashlib.sha256(blob.read_bytes()).hexdigest() != source_bundle["id"]):
+                raise ValueError("Frozen source input unavailable")
+            archive.add(blob, arcname=".opeva/source.zip", recursive=False)
         for path in paths:
             relative = path.resolve().relative_to(shared_dir.resolve())
             archive.add(path, arcname=relative.as_posix(), recursive=True)
@@ -97,7 +107,7 @@ def safe_extract(archive_path: Path, destination: Path) -> None:
         archive.extractall(destination)
 
 
-def merge_job_results(extracted_root: Path, shared_dir: Path, job_id: str) -> None:
+def merge_job_results(extracted_root: Path, shared_dir: Path, job_id: str, *, source_trial=False) -> None:
     source = extracted_root / "jobs" / job_id
     if not source.is_dir():
         raise FileNotFoundError(f"Result archive does not contain jobs/{job_id}")
@@ -106,6 +116,11 @@ def merge_job_results(extracted_root: Path, shared_dir: Path, job_id: str) -> No
 
     for source_path in source.rglob("*"):
         relative = source_path.relative_to(source)
+        if source_trial and relative.parts[0] not in {
+            "results", "checkpoints", "models", "onnx_models", "bundle", "progress", "logs",
+            "artifact_manifest.json",
+        }:
+            continue
         if relative.as_posix() in {
             "job_info.json",
             ".worker/union.json",
