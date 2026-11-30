@@ -280,6 +280,8 @@ class UnionExecutor(BaseExecutor):
             "union_run_id": state.get("run_name"),
             "union_run_url": state.get("run_url"),
             "union_phase": state.get("union_phase"),
+            "union_gpu_wait_started_at": state.get("union_gpu_wait_started_at"),
+            "union_gpu_running_at": state.get("union_gpu_running_at"),
             "compute_succeeded": state.get("compute_succeeded") is True,
             "compute_finished_at": state.get("compute_finished_at"),
             "recovery_status": state.get("recovery_status"),
@@ -770,6 +772,8 @@ class UnionExecutor(BaseExecutor):
             "union_run_id": state.get("run_name"),
             "union_run_url": state.get("run_url"),
             "union_phase": state.get("union_phase"),
+            "union_gpu_wait_started_at": state.get("union_gpu_wait_started_at"),
+            "union_gpu_running_at": state.get("union_gpu_running_at"),
             "terminal_status": status,
             "compute_succeeded": state.get("compute_succeeded") is True,
             "compute_finished_at": state.get("compute_finished_at"),
@@ -862,14 +866,9 @@ class UnionExecutor(BaseExecutor):
         delivered = self.runtime._post_status(
             job_id,
             "running",
-            details={
-                "executor_stage": "union:running",
-                "verified_source_sha256": state.get("verified_source_sha256"),
-                "started_at": started_at,
-                "gpu_model": state.get("gpu_model"),
-                "union_run_id": state.get("run_name"),
-                "union_run_url": state.get("run_url"),
-            },
+            details=self._active_details(
+                state, stage="union:running", verified_source_sha256=state.get("verified_source_sha256")
+            ),
         )
         if delivered:
             self.runtime._send_heartbeat(force=True)
@@ -1023,6 +1022,8 @@ class UnionExecutor(BaseExecutor):
             )
             state["union_phase"] = remote.phase
             state["run_url"] = remote.url
+            state["union_gpu_wait_started_at"] = remote.gpu_wait_started_at
+            state["union_gpu_running_at"] = remote.gpu_running_at
             now = self.now_fn()
             backend_status = self.runtime._fetch_status(job_id)
             if backend_status in _STOP_BACKEND_STATUSES:
@@ -1062,14 +1063,9 @@ class UnionExecutor(BaseExecutor):
                 self.runtime._post_status(
                     job_id,
                     status,
-                    details={
-                        "executor_stage": "union:running" if status == "running" else "union:provisioning",
-                        "started_at": state.get("started_at"),
-                        "gpu_model": state.get("gpu_model"),
-                        "union_run_id": run_name,
-                        "union_run_url": remote.url,
-                        "union_phase": remote.phase,
-                    },
+                    details=self._active_details(
+                        state, stage="union:running" if status == "running" else "union:provisioning"
+                    ),
                 )
                 last_status_update = now
                 self._save_state(state)

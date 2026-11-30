@@ -576,7 +576,10 @@ class FakeUnionClient:
         return UnionRunSnapshot(name=kwargs["run_name"], phase="QUEUED", url="https://union/run")
 
     def get_run(self, run_name: str) -> UnionRunSnapshot:
-        return UnionRunSnapshot(name=run_name, phase="SUCCEEDED", url="https://union/run")
+        return UnionRunSnapshot(
+            name=run_name, phase="SUCCEEDED", url="https://union/run",
+            gpu_wait_started_at=700.0, gpu_running_at=975.0,
+        )
 
     def stream_logs(self, run_name: str):
         yield encode_event("setup", 1, {"phase": "downloading_input", "cancel_put_url": "https://cancel"})
@@ -859,6 +862,9 @@ def test_union_executor_completes_fake_remote_run_and_installs_results(tmp_path:
     assert running["details"]["started_at"] == 1000.0
     assert running["details"]["gpu_model"] == "NVIDIA H200"
     assert state["gpu_model"] == "NVIDIA H200"
+    terminal_details = runtime.statuses[-1][2]["details"]
+    assert terminal_details["union_gpu_wait_started_at"] == 700.0
+    assert terminal_details["union_gpu_running_at"] == 975.0
 
 
 def test_union_remote_success_does_not_override_algorithm_failure(tmp_path: Path) -> None:

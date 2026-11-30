@@ -12,6 +12,10 @@ Default release owner: [@calofonseca](https://github.com/calofonseca).
 | Minor | New compatible executor capability or worker contract. | `0.4.x -> 0.5.0` |
 | Major | Breaking CLI, API or executor contract change. | `0.x -> 1.0.0` |
 
+## 0.8.3
+
+Union status reports the UTC timestamps for GPU resource wait and execution from the scheduler transitions of the current attempt. Recovery reads the same transitions after a worker restart.
+
 ## 0.8.2
 
 Union source trials prepare the local MLflow directory on the attempt's temporary volume. Algorithms can initialize its output paths with tracking disabled. The staged input YAML keeps its bytes and parent directory so Algorithms can write results directly to the published job directory. The source process retains its existing filesystem permissions.

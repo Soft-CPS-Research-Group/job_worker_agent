@@ -63,6 +63,8 @@ class UnionRunSnapshot:
     name: str
     phase: str
     url: str | None = None
+    gpu_wait_started_at: float | None = None
+    gpu_running_at: float | None = None
 
     @property
     def normalized_phase(self) -> str:
@@ -520,10 +522,19 @@ class FlyteUnionClient:
 
     def get_run(self, run_name: str) -> UnionRunSnapshot:
         self.initialize()
-        from flyte.remote import Run
+        from flyte._initialize import get_client
+        from flyte.remote import ActionDetails
 
-        run = Run.get(name=run_name)
-        return UnionRunSnapshot(name=run.name, phase=str(run.phase), url=str(run.url))
+        # The root action carries scheduler transitions for the latest pod attempt.
+        action = ActionDetails.get(run_name=run_name, name="a0")
+        times = {t.phase.name: t.start_time.timestamp() for t in action.get_phase_transitions()}
+        rid = action.action_id.run
+        url = get_client().console.run_url(project=rid.project, domain=rid.domain, run_name=rid.name)
+        return UnionRunSnapshot(
+            name=rid.name, phase=str(action.phase), url=str(url),
+            gpu_wait_started_at=times.get("WAITING_FOR_RESOURCES"),
+            gpu_running_at=times.get("RUNNING"),
+        )
 
     def stream_logs(self, run_name: str) -> Iterator[str]:
         self.initialize()
