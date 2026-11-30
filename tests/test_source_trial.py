@@ -5,7 +5,21 @@ import pytest
 
 from worker_agent.union.archive import merge_job_results
 from worker_agent.union.events import encode_event, parse_event
-from worker_agent.union.source_trial import extract_snapshot
+from worker_agent.union.source_trial import extract_snapshot, prepare_runtime_paths
+
+
+def test_fresh_source_attempt_preserves_frozen_yaml_and_output_layout(tmp_path):
+    job = tmp_path / "jobs" / "example"
+    job.mkdir(parents=True)
+    config = job / "config.resolved.yaml"
+    frozen = b"tracking:\n  mlflow_enabled: false\n"
+    config.write_bytes(frozen)
+    args = ["--config", str(config), "--job_id", "example"]
+    assert prepare_runtime_paths(tmp_path, "example", args) == job
+    assert (tmp_path / "mlflow" / "mlruns").is_dir()
+    assert not config.exists()
+    assert (job / ".source-input.yaml").read_bytes() == frozen
+    assert args == ["--config", str(job / ".source-input.yaml"), "--job_id", "example"]
 
 
 def test_snapshot_verified_before_writing(tmp_path):

@@ -72,6 +72,20 @@ def command(root, job_id, arguments, home, tools):
     return args
 
 
+def prepare_runtime_paths(data_root, job_id, arguments):
+    # Algorithms creates this path even with tracking disabled. Pre-create it
+    # on the pod's emptyDir without granting the source process write access.
+    (data_root / "mlflow" / "mlruns").mkdir(parents=True, exist_ok=True)
+    job = data_root / "jobs" / job_id
+    config_index = arguments.index("--config") + 1
+    config = Path(arguments[config_index])
+    if config == job / "config.resolved.yaml":
+        # Algorithms treats an existing output config as a previous attempt.
+        # Keep its frozen input beside the outputs so relative paths still work.
+        arguments[config_index] = str(config.rename(job / ".source-input.yaml"))
+    return job
+
+
 def main():
     digest, job_id, *args = sys.argv[1:]
     marker = Path("/data/.opeva")
@@ -86,7 +100,7 @@ def main():
         for item in root.rglob("*"):
             if not item.is_symlink():
                 item.chmod(0o755 if item.is_dir() else 0o644)
-        job = Path("/data/jobs") / job_id
+        job = prepare_runtime_paths(marker.parent, job_id, args)
         for item in (job, *job.rglob("*")):
             if item.is_symlink():
                 raise ValueError("Unexpected link in staged job inputs")
