@@ -59,8 +59,12 @@ def command(root, job_id, arguments, home, tools):
         allow(device, "read-file,write-file" if not device.is_dir() else READ + ",write-file")
     for item in ("/etc/ld.so.cache", "/etc/localtime", "/etc/passwd", "/etc/group",
                  "/dev/urandom", "/dev/random", "/proc/cpuinfo", "/proc/meminfo",
-                 "/proc/stat", "/proc/self/stat", "/proc/self/status", "/proc/driver/nvidia"):
+                 "/proc/stat", "/proc/self/stat", "/proc/self/status", "/proc/self/maps",
+                 "/proc/self/cmdline", "/proc/sys/vm/mmap_min_addr", "/proc/driver/nvidia"):
         allow(item, READ)
+    # The NVIDIA driver names its helper threads via /proc/self/task/<tid>/comm.
+    # setpriv resolves "self" in the child which will exec Algorithms.
+    allow("/proc/self/task", "write-file,truncate")
     # Resolved configs can be outside the per-job directory in legacy layouts.
     allow(Path(arguments[arguments.index("--config") + 1]), READ)
     allow(Path("/data/jobs") / job_id, WRITE)
