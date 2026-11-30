@@ -245,7 +245,8 @@ def test_run_job_pulls_image_before_start(tmp_path, monkeypatch):
     assert docker_client.images.pulled == ["calof/algorithms:v1"]
 
 
-def test_orphan_cleanup_removes_exited_job_container(tmp_path):
+def test_orphan_cleanup_removes_exited_job_container(tmp_path, monkeypatch):
+    monkeypatch.setattr("worker_agent.executors.docker_executor.time.monotonic", lambda: 5.0)
     shared_dir = tmp_path / "shared"
     shared_dir.mkdir()
     session = DummySession()

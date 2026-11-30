@@ -51,7 +51,7 @@ class DockerExecutor(BaseExecutor):
             "yes",
             "on",
         }
-        self._last_cleanup_ts = 0.0
+        self._last_cleanup_ts: float | None = None
 
     def _get_docker_client(self) -> "docker.DockerClient":
         if self._docker_client_instance is None:
@@ -213,7 +213,11 @@ class DockerExecutor(BaseExecutor):
         if not self._cleanup_enabled:
             return
         now = time.monotonic()
-        if not force and self._cleanup_interval_seconds > 0 and (now - self._last_cleanup_ts) < self._cleanup_interval_seconds:
+        if (
+            not force
+            and self._last_cleanup_ts is not None
+            and now - self._last_cleanup_ts < self._cleanup_interval_seconds
+        ):
             return
         self._last_cleanup_ts = now
 
