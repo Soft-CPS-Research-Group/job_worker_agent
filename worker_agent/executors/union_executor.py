@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 from contextlib import contextmanager
 from pathlib import Path
 import shutil
@@ -14,6 +15,7 @@ import time
 from typing import Any, Callable, Dict, Mapping
 
 from worker_agent.union.archive import (
+    active_attempt_dir,
     append_missing_algorithm_logs,
     create_input_archive,
     merge_job_results,
@@ -878,11 +880,14 @@ class UnionExecutor(BaseExecutor):
         state["log_line_count"] = int(state.get("log_line_count", 0)) + 1
         event = parse_event(line)
         if event is None:
-            marker = "[algorithms] "
             cleaned = line.strip("\n")
-            if marker in cleaned:
-                cleaned = cleaned.split(marker, 1)[1]
-                state["algorithm_lines_relayed"] = int(state.get("algorithm_lines_relayed", 0)) + 1
+            if marker := re.search(r"\[algorithms(?::([0-9a-f]{32}))?\] ", cleaned):
+                cleaned = cleaned[marker.end():]
+                if attempt := marker.group(1):
+                    counts = state.setdefault("attempt_log_lines", {})
+                    counts[attempt] = int(counts.get(attempt, 0)) + 1
+                else:
+                    state["algorithm_lines_relayed"] = int(state.get("algorithm_lines_relayed", 0)) + 1
             if cleaned:
                 self._append_log(log_path, cleaned)
                 if not state.get("gpu_model") and _GPU_MODEL_LOG_MARKER in cleaned:
@@ -1433,12 +1438,19 @@ class UnionExecutor(BaseExecutor):
                 safe_extract(archive_path, extracted)
                 if self._stop_recovery_if_requested(state, artifact):
                     raise _RecoveryStopped("Union result recovery was stopped after extraction")
+                job = extracted / "jobs" / job_id
+                active = active_attempt_dir(job)
                 state["algorithm_lines_relayed"] = append_missing_algorithm_logs(
                     log_path,
                     extracted,
                     job_id,
                     int(state.get("algorithm_lines_relayed", 0)),
                 )
+                if active != job:
+                    counts = state.setdefault("attempt_log_lines", {})
+                    counts[active.name] = append_missing_algorithm_logs(
+                        log_path, extracted, job_id, int(counts.get(active.name, 0)), attempt_dir=active
+                    )
                 if state.get("compute_succeeded"):
                     self._set_recovering(state, "installing")
                 merge_job_results(extracted, Path(self.runtime.shared_dir), job_id,

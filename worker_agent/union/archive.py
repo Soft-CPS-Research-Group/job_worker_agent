@@ -3,6 +3,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import re
 import shutil
 import tarfile
 import tempfile
@@ -245,8 +246,32 @@ def write_result_storage_manifest(
     return payload
 
 
-def append_missing_algorithm_logs(local_log: Path, extracted_root: Path, job_id: str, relayed_lines: int) -> int:
-    remote_log = extracted_root / "jobs" / job_id / "logs" / f"{job_id}.log"
+def active_attempt_dir(job: Path) -> Path:
+    """Follow the Algorithms attempt pointer in this job's private Union volume."""
+    pointer = job / "latest_attempt.json"
+    if pointer.is_symlink():
+        return job
+    try:
+        record = json.loads(pointer.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return job
+    if not isinstance(record, dict) or record.get("job_id") != job.name:
+        return job
+    relative = record.get("path")
+    if not isinstance(relative, str) or not re.fullmatch(r"attempts/[0-9a-f]{32}", relative):
+        return job
+    target = job / relative
+    if target.is_dir() and target.resolve() == job.resolve() / relative:
+        return target
+    return job
+
+
+def append_missing_algorithm_logs(
+    local_log: Path, extracted_root: Path, job_id: str, relayed_lines: int,
+    *, attempt_dir: Path | None = None,
+) -> int:
+    directory = attempt_dir or extracted_root / "jobs" / job_id
+    remote_log = directory / "logs" / f"{job_id}.log"
     if not remote_log.is_file():
         return relayed_lines
     total_lines = 0

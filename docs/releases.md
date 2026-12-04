@@ -12,6 +12,10 @@ Default release owner: [@calofonseca](https://github.com/calofonseca).
 | Minor | New compatible executor capability or worker contract. | `0.4.x -> 0.5.0` |
 | Major | Breaking CLI, API or executor contract change. | `0.x -> 1.0.0` |
 
+## 0.8.4
+
+The Union runner follows the active Algorithms attempt for live progress and relays both the wrapper output and the attempt log. The Union worker tracks those log streams separately when it recovers the result archive. Deploy the matching Union worker and runner image.
+
 ## 0.8.3
 
 Union status reports the UTC timestamps for GPU resource wait and execution from the scheduler transitions of the current attempt. Recovery reads the same transitions after a worker restart.
