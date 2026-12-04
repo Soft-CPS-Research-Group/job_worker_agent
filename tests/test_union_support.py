@@ -32,7 +32,9 @@ from worker_agent.union.client import (
 )
 from worker_agent.union.config import UnionConfig
 from worker_agent.union.events import encode_event, parse_event
-from worker_agent.union.runner import _cancel_object_exists, _read_gpu_model, _retry_store_operation
+from worker_agent.union.runner import (
+    EventEmitter, JobTelemetry, _cancel_object_exists, _read_gpu_model, _retry_store_operation,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -440,6 +442,45 @@ def test_gpu_model_can_be_recovered_from_existing_algorithm_logs(tmp_path: Path)
     )
 
     assert _gpu_model_from_log(log_path) == "NVIDIA H200"
+
+
+def test_union_relays_current_attempt_progress_and_separate_log_streams(tmp_path, capsys):
+    job = tmp_path / "jobs" / "demo"
+    active = job / "attempts" / ("a" * 32)
+    for folder in (job, active):
+        (folder / "logs").mkdir(parents=True)
+        (folder / "progress").mkdir()
+    (job / "logs/demo.log").write_text("wrapper\n")
+    (active / "logs/demo.log").write_text("training\n")
+    (job / "progress/progress.json").write_text('{"progress_pct": 5}')
+    (active / "progress/progress.json").write_text('{"progress_pct": 60}')
+    reader, emitter = JobTelemetry(job), EventEmitter()
+    pointer = job / "latest_attempt.json"
+    pointer.write_text(json.dumps({"job_id": "other", "path": str(active.relative_to(job))}))
+    reader.poll(emitter)
+    root = capsys.readouterr().out.splitlines()
+    assert root[0] == "[algorithms] wrapper"
+    assert parse_event(root[1])["progress"]["progress_pct"] == 5
+    pointer.write_text(json.dumps({"job_id": job.name, "path": str(active.relative_to(job))}))
+    reader.poll(emitter)
+    attempt = capsys.readouterr().out.splitlines()
+    assert attempt[0] == f"[algorithms:{active.name}] training"
+    assert parse_event(attempt[1])["progress"]["progress_pct"] == 60
+    reader.poll(emitter)
+    assert not capsys.readouterr().out
+    (active / "progress/progress.json").write_text('{"progress_pct": 100}')
+    reader.poll(emitter)
+    assert parse_event(capsys.readouterr().out)["progress"]["progress_pct"] == 100
+
+    executor = UnionExecutor.__new__(UnionExecutor)
+    state, local_log = {"job_id": job.name}, tmp_path / "installed.log"
+    for line in (root[0], attempt[0]):
+        executor._handle_log_line(state, local_log, line)
+    assert state["algorithm_lines_relayed"] == state["attempt_log_lines"][active.name] == 1
+    with (active / "logs/demo.log").open("a") as log:
+        log.write("final update\n")
+    append_missing_algorithm_logs(local_log, tmp_path, job.name, 1, attempt_dir=active)
+    assert local_log.read_text().splitlines() == ["wrapper", "training", "final update"]
 
 
 def test_append_missing_algorithm_logs_streams_only_the_unrelayed_tail(tmp_path: Path) -> None:

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Callable, TypeVar
 from urllib.parse import urlparse
 
-from .archive import safe_extract
+from .archive import active_attempt_dir, safe_extract
 from .events import encode_event
 
 
@@ -256,13 +256,13 @@ def _archive_job(data_root: Path, job_id: str, output: Path) -> tuple[int, int]:
     return unpacked_size, file_count
 
 
-def _relay_log(log_path: Path, offset: int) -> int:
+def _relay_log(log_path: Path, offset: int, marker: str = "[algorithms]") -> int:
     if not log_path.is_file():
         return offset
     with log_path.open("r", encoding="utf-8", errors="replace") as handle:
         handle.seek(offset)
         for line in handle:
-            print("[algorithms] " + line.rstrip().replace("OPEVA_EVENT_V1=", "[event text] "), flush=True)
+            print(marker + " " + line.rstrip().replace("OPEVA_EVENT_V1=", "[event text] "), flush=True)
         return handle.tell()
 
 
@@ -286,6 +286,31 @@ def _read_gpu_model(path: Path) -> str | None:
     except OSError:
         return None
     return value[:160] or None
+
+
+class JobTelemetry:
+    def __init__(self, job: Path):
+        self.job = job
+        self.log_offsets: dict[Path, int] = {}
+        self.last_progress: tuple[Path, str] | None = None
+
+    def poll(self, emitter: EventEmitter) -> None:
+        active = active_attempt_dir(self.job)
+        # The wrapper captures stdout in the root. Algorithms can also open a
+        # separate log in its attempt directory. Keep a cursor for each writer.
+        for directory in dict.fromkeys((self.job, active)):
+            path = directory / "logs" / f"{self.job.name}.log"
+            if path.resolve() != directory.resolve() / "logs" / path.name:
+                continue
+            marker = "[algorithms]" if directory == self.job else f"[algorithms:{directory.name}]"
+            self.log_offsets[path] = _relay_log(path, self.log_offsets.get(path, 0), marker)
+        path = active / "progress" / "progress.json"
+        if path.resolve() != active.resolve() / "progress" / path.name:
+            return
+        fingerprint, value = _read_progress(path)
+        if fingerprint and value is not None and (active, fingerprint) != self.last_progress:
+            self.last_progress = active, fingerprint
+            emitter.emit("progress", progress=value)
 
 
 def _wait_for(path: Path, timeout: int, description: str) -> None:
@@ -316,8 +341,7 @@ def run_job() -> int:
     done_marker = marker_dir / "algorithm.done"
     cancel_marker = marker_dir / "cancel"
     exit_path = marker_dir / "exit.code"
-    log_path = data_root / "jobs" / job_id / "logs" / f"{job_id}.log"
-    progress_path = data_root / "jobs" / job_id / "progress" / "progress.json"
+    telemetry = JobTelemetry(data_root / "jobs" / job_id)
     input_archive = Path(tempfile.gettempdir()) / f"opeva-{job_id}-input.tar.gz"
     result_archive = Path(tempfile.gettempdir()) / f"opeva-{job_id}-result.tar.gz"
     canceled = False
@@ -366,14 +390,8 @@ def run_job() -> int:
 
         deadline = time.monotonic() + run_timeout
         next_cancel_probe = 0.0
-        log_offset = 0
-        progress_fingerprint: str | None = None
         while not done_marker.exists():
-            log_offset = _relay_log(log_path, log_offset)
-            fingerprint, progress = _read_progress(progress_path)
-            if fingerprint and fingerprint != progress_fingerprint and progress is not None:
-                progress_fingerprint = fingerprint
-                emitter.emit("progress", progress=progress)
+            telemetry.poll(emitter)
             now = time.monotonic()
             if not canceled and now >= next_cancel_probe and _cancel_object_exists(store, cancel_uri):
                 canceled = True
@@ -396,10 +414,7 @@ def run_job() -> int:
                 break
             time.sleep(2)
 
-        log_offset = _relay_log(log_path, log_offset)
-        fingerprint, progress = _read_progress(progress_path)
-        if fingerprint and fingerprint != progress_fingerprint and progress is not None:
-            emitter.emit("progress", progress=progress)
+        telemetry.poll(emitter)
         try:
             exit_code = int(exit_path.read_text(encoding="utf-8").strip())
         except (OSError, ValueError):
