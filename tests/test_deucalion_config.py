@@ -9,7 +9,7 @@ def test_resolve_config_cpu_defaults():
         env={},
     )
     assert cfg.profile.gpus == 0
-    assert cfg.profile.account == "f202508843cpcaa0x"
+    assert cfg.profile.account == ""
     assert cfg.profile.partition == "normal-x86"
     assert cfg.command_mode == "run"
     assert cfg.datasets == []
@@ -32,7 +32,7 @@ def test_resolve_config_gpu_and_yaml_override():
             }
         },
         env={
-            "DEUCALION_SLURM_ACCOUNT_GPU": "f202508843cpcaa0g",
+            "DEUCALION_SLURM_ACCOUNT_GPU": "example-gpu",
             "DEUCALION_SLURM_PARTITION_GPU": "normal-a100-80",
         },
     )
@@ -55,12 +55,12 @@ def test_resolve_config_infers_gpu_from_gpu_partition():
             }
         },
         env={
-            "DEUCALION_SLURM_ACCOUNT_GPU": "f202508843cpcaa0g",
+            "DEUCALION_SLURM_ACCOUNT_GPU": "example-gpu",
             "DEUCALION_SLURM_PARTITION_GPU": "normal-a100-80",
         },
     )
     assert cfg.profile.gpus == 1
-    assert cfg.profile.account == "f202508843cpcaa0g"
+    assert cfg.profile.account == "example-gpu"
     assert cfg.profile.partition == "normal-a100-80"
 
 
@@ -265,3 +265,13 @@ def test_runtime_options_dataset_schema_path_syncs_dataset_root():
         },
     )
     assert cfg.datasets == ["datasets/citylearn_parquet_demo"]
+
+
+def test_custom_slurm_worker_accepts_site_partition():
+    cfg = resolve_deucalion_job_config({}, env={
+        "WORKER_ID": "hpc-01",
+        "DEUCALION_REMOTE_ROOT": "/scratch/batuta",
+        "DEUCALION_SLURM_PARTITION_CPU": "batch",
+    })
+    assert cfg.profile.partition == "batch"
+    assert cfg.profile.account == ""

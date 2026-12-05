@@ -1173,14 +1173,16 @@ class DeucalionExecutor(BaseExecutor):
         lines = [
             "#!/bin/bash",
             f"#SBATCH -J opeva_{job_id[:8]}",
-            f"#SBATCH -A {profile.account}",
-            f"#SBATCH -p {profile.partition}",
             f"#SBATCH -t {profile.time_limit}",
             f"#SBATCH --cpus-per-task={profile.cpus_per_task}",
             f"#SBATCH --mem={profile.mem_gb}G",
             f"#SBATCH -o {posixpath.join(remote_job_dir, 'slurm.out')}",
             f"#SBATCH -e {posixpath.join(remote_job_dir, 'slurm.err')}",
         ]
+        if profile.account:
+            lines.append(f"#SBATCH -A {profile.account}")
+        if profile.partition:
+            lines.append(f"#SBATCH -p {profile.partition}")
         if profile.gpus > 0:
             lines.append(f"#SBATCH --gpus={profile.gpus}")
         lines.extend(

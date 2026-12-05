@@ -19,7 +19,7 @@ Commands:
   help      Show this message
 
 Environment overrides (export before running):
-  NFS_SERVER             NFS server host/IP (default: 193.136.62.78)
+  NFS_SERVER             NFS server host/IP (required to mount; set it in .local-worker.env)
   NFS_EXPORT             Export path on the server (default: /opt/opeva_shared_data)
   MOUNT_POINT            Local mount point (default: /mnt/opeva_shared)
   NFS_MOUNT_OPTS         Options passed to mount -o (default: vers=4.1,proto=tcp,port=2049)
@@ -64,7 +64,7 @@ if [[ -f "$LOCAL_WORKER_ENV_FILE" ]]; then
   set +a
 fi
 
-NFS_SERVER="${NFS_SERVER:-193.136.62.78}"
+NFS_SERVER="${NFS_SERVER:-}"
 NFS_EXPORT="${NFS_EXPORT:-/opt/opeva_shared_data}"
 MOUNT_POINT="${MOUNT_POINT:-/mnt/opeva_shared}"
 NFS_MOUNT_OPTS="${NFS_MOUNT_OPTS:-vers=4.1,proto=tcp,port=2049}"
@@ -144,6 +144,10 @@ mount_share() {
   fi
   if [[ "$MOUNTPOINT_RC" -eq 124 ]]; then
     echo "Mount point check timed out for ${MOUNT_POINT}; NFS may be stale" >&2
+    return 1
+  fi
+  if [[ -z "$NFS_SERVER" ]]; then
+    echo "NFS_SERVER is not set. Set it in ${LOCAL_WORKER_ENV_FILE} (see .local-worker.env.example)." >&2
     return 1
   fi
   echo "Mounting ${NFS_SERVER}:${NFS_EXPORT} -> ${MOUNT_POINT}"

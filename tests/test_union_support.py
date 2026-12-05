@@ -68,8 +68,8 @@ def test_union_config_reads_headless_defaults(tmp_path: Path) -> None:
     key.write_text("secret-key\n", encoding="utf-8")
     config = UnionConfig.from_env({"FLYTE_API_KEY_FILE": str(key)})
 
-    assert config.endpoint == "dns:///inesctec.hosted.unionai.cloud"
-    assert config.project == "humanise-energaize"
+    assert config.endpoint == "dns:///union.example.org"
+    assert config.project == "batuta-example"
     assert config.domain == "development"
     assert config.gpu_count == 1
     assert config.unreachable_grace_seconds == 900

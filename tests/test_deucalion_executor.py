@@ -238,8 +238,8 @@ class BudgetSSHClient(FakeSSHClient):
                 "┏━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━━┳━━━━━━━━━━┓\n"
                 "┃ Account           ┃ Used (h) ┃ Limit (h) ┃ Used (%) ┃\n"
                 "┡━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━━╇━━━━━━━━━━┩\n"
-                "│ f202508843cpcaa0g │        0 │       700 │     0.00 │\n"
-                "│ f202508843cpcaa0x │    10752 │     48000 │    22.40 │\n"
+                "│ example-gpu │        0 │       700 │     0.00 │\n"
+                "│ example-cpu │    10752 │     48000 │    22.40 │\n"
                 "└───────────────────┴──────────┴───────────┴──────────┘\n"
             )
         return super().run(command, timeout=timeout, check=check)
@@ -293,13 +293,13 @@ def test_deucalion_executor_happy_path_default_run_and_incremental_logs(tmp_path
     session = DummySession()
     fake_ssh = FakeSSHClient(
         existing_paths={
-            "/projects/F202508843CPCAA0/tiagocalof",
-            "/projects/F202508843CPCAA0/tiagocalof/images/sim.sif",
+            "/scratch/batuta",
+            "/scratch/batuta/images/sim.sif",
         }
     )
 
     job_id = "job-1"
-    remote_job_dir = f"/projects/F202508843CPCAA0/tiagocalof/runs/{job_id}"
+    remote_job_dir = f"/scratch/batuta/runs/{job_id}"
     remote_data_job_dir = f"{remote_job_dir}/data/jobs/{job_id}"
     fake_ssh.remote_files[f"{remote_job_dir}/slurm.out"] = "line-from-slurm\n"
     fake_ssh.remote_files[f"{remote_job_dir}/slurm.err"] = "err-line\n"
@@ -315,7 +315,7 @@ def test_deucalion_executor_happy_path_default_run_and_incremental_logs(tmp_path
         {
             "execution": {
                 "deucalion": {
-                    "sif_path": "/projects/F202508843CPCAA0/tiagocalof/images/sim.sif",
+                    "sif_path": "/scratch/batuta/images/sim.sif",
                 }
             }
         },
@@ -349,10 +349,10 @@ def test_deucalion_executor_happy_path_default_run_and_incremental_logs(tmp_path
     # sbatch script uses singularity run by default
     sbatch_remote = f"{remote_job_dir}/run.sbatch"
     assert "singularity run" in fake_ssh.remote_files[sbatch_remote]
-    assert "--bind /projects/F202508843CPCAA0/tiagocalof/runs/job-1/data:/data " in fake_ssh.remote_files[sbatch_remote]
+    assert "--bind /scratch/batuta/runs/job-1/data:/data " in fake_ssh.remote_files[sbatch_remote]
     assert "export OPEVA_BASE_DIR=/data" in fake_ssh.remote_files[sbatch_remote]
     assert "--base-dir /data" in fake_ssh.remote_files[sbatch_remote]
-    assert "/projects/F202508843CPCAA0/tiagocalof/images/sim.sif" in fake_ssh.remote_files[sbatch_remote]
+    assert "/scratch/batuta/images/sim.sif" in fake_ssh.remote_files[sbatch_remote]
 
     # log sync is incremental: content appears once even with multiple sync loops
     log_path = shared_dir / "jobs" / job_id / "logs" / f"{job_id}.log"
@@ -370,12 +370,12 @@ def test_deucalion_executor_passes_nvidia_runtime_when_gpu_requested(tmp_path, m
     session = DummySession()
     fake_ssh = FakeSSHClient(
         existing_paths={
-            "/projects/F202508843CPCAA0/tiagocalof",
+            "/scratch/batuta",
         }
     )
 
     job_id = "job-gpu"
-    remote_job_dir = f"/projects/F202508843CPCAA0/tiagocalof/runs/{job_id}"
+    remote_job_dir = f"/scratch/batuta/runs/{job_id}"
     remote_data_job_dir = f"{remote_job_dir}/data/jobs/{job_id}"
     fake_ssh.remote_files[f"{remote_job_dir}/slurm.out"] = "gpu-line\n"
     fake_ssh.existing_paths.update({f"{remote_data_job_dir}/results", f"{remote_data_job_dir}/progress"})
@@ -395,7 +395,7 @@ def test_deucalion_executor_passes_nvidia_runtime_when_gpu_requested(tmp_path, m
             "image": "calof/algorithms:sha-testgpu",
             "deucalion_options": {
                 "gpus": 1,
-                "account": "f202508843cpcaa0g",
+                "account": "example-gpu",
                 "partition": "normal-a100-80",
                 "datasets": [],
             },
@@ -412,15 +412,15 @@ def test_deucalion_executor_refreshes_sif_when_version_changes(tmp_path, monkeyp
     shared_dir = tmp_path / "shared"
     shared_dir.mkdir()
     session = DummySession()
-    sif_path = "/projects/F202508843CPCAA0/tiagocalof/images/cache/v0.2.5.sif"
+    sif_path = "/scratch/batuta/images/cache/v0.2.5.sif"
     fake_ssh = FakeSSHClient(
         existing_paths={
-            "/projects/F202508843CPCAA0/tiagocalof",
+            "/scratch/batuta",
         }
     )
 
     job_id = "job-version-refresh"
-    remote_job_dir = f"/projects/F202508843CPCAA0/tiagocalof/runs/{job_id}"
+    remote_job_dir = f"/scratch/batuta/runs/{job_id}"
     remote_data_job_dir = f"{remote_job_dir}/data/jobs/{job_id}"
     fake_ssh.remote_files[f"{remote_job_dir}/slurm.out"] = "line-from-slurm\n"
     fake_ssh.existing_paths.update({f"{remote_data_job_dir}/results", f"{remote_data_job_dir}/progress"})
@@ -459,12 +459,12 @@ def test_deucalion_executor_rejects_untagged_image(tmp_path):
     session = DummySession()
     fake_ssh = FakeSSHClient(
         existing_paths={
-            "/projects/F202508843CPCAA0/tiagocalof",
+            "/scratch/batuta",
         }
     )
 
     job_id = "job-untagged"
-    remote_job_dir = f"/projects/F202508843CPCAA0/tiagocalof/runs/{job_id}"
+    remote_job_dir = f"/scratch/batuta/runs/{job_id}"
     remote_data_job_dir = f"{remote_job_dir}/data/jobs/{job_id}"
     fake_ssh.remote_files[f"{remote_job_dir}/slurm.out"] = "line-from-slurm\n"
     fake_ssh.existing_paths.update({f"{remote_data_job_dir}/results", f"{remote_data_job_dir}/progress"})
@@ -496,12 +496,12 @@ def test_deucalion_executor_uses_job_image_override(tmp_path, monkeypatch):
     session = DummySession()
     fake_ssh = FakeSSHClient(
         existing_paths={
-            "/projects/F202508843CPCAA0/tiagocalof",
+            "/scratch/batuta",
         }
     )
 
     job_id = "job-image-override"
-    remote_job_dir = f"/projects/F202508843CPCAA0/tiagocalof/runs/{job_id}"
+    remote_job_dir = f"/scratch/batuta/runs/{job_id}"
     remote_data_job_dir = f"{remote_job_dir}/data/jobs/{job_id}"
     fake_ssh.remote_files[f"{remote_job_dir}/slurm.out"] = "line-from-slurm\n"
     fake_ssh.existing_paths.update({f"{remote_data_job_dir}/results", f"{remote_data_job_dir}/progress"})
@@ -526,7 +526,7 @@ def test_deucalion_executor_uses_job_image_override(tmp_path, monkeypatch):
     )
 
     sbatch_remote = f"{remote_job_dir}/run.sbatch"
-    assert "/projects/F202508843CPCAA0/tiagocalof/images/cache/v9.1.0.sif" in fake_ssh.remote_files[sbatch_remote]
+    assert "/scratch/batuta/images/cache/v9.1.0.sif" in fake_ssh.remote_files[sbatch_remote]
     status_calls = [call["json"] for call in session.calls if call["url"].endswith("/job-status")]
     assert status_calls[0]["details"]["image"] == "calof/algorithms:v9.1.0"
 
@@ -537,8 +537,8 @@ def test_deucalion_executor_requires_payload_image(tmp_path):
     session = DummySession()
     fake_ssh = FakeSSHClient(
         existing_paths={
-            "/projects/F202508843CPCAA0/tiagocalof",
-            "/projects/F202508843CPCAA0/tiagocalof/images/sim.sif",
+            "/scratch/batuta",
+            "/scratch/batuta/images/sim.sif",
         }
     )
 
@@ -547,7 +547,7 @@ def test_deucalion_executor_requires_payload_image(tmp_path):
         {
             "execution": {
                 "deucalion": {
-                    "sif_path": "/projects/F202508843CPCAA0/tiagocalof/images/sim.sif",
+                    "sif_path": "/scratch/batuta/images/sim.sif",
                     "sif_image": "calof/legacy-image",
                     "sif_version": "v0.1.0",
                 }
@@ -575,7 +575,7 @@ def test_deucalion_executor_preflight_failure_writes_local_log_and_stage(tmp_pat
         {
             "execution": {
                 "deucalion": {
-                    "sif_path": "/projects/F202508843CPCAA0/tiagocalof/images/sim.sif",
+                    "sif_path": "/scratch/batuta/images/sim.sif",
                 }
             }
         },
@@ -603,7 +603,7 @@ def test_deucalion_executor_logs_sif_cache_progress(tmp_path, monkeypatch):
     session = DummySession()
     fake_ssh = FakeSSHClient(
         existing_paths={
-            "/projects/F202508843CPCAA0/tiagocalof",
+            "/scratch/batuta",
         }
     )
 
@@ -612,7 +612,7 @@ def test_deucalion_executor_logs_sif_cache_progress(tmp_path, monkeypatch):
         {
             "execution": {
                 "deucalion": {
-                    "sif_path": "/projects/F202508843CPCAA0/tiagocalof/images/sim.sif",
+                    "sif_path": "/scratch/batuta/images/sim.sif",
                 }
             }
         },
@@ -659,7 +659,7 @@ def test_deucalion_heartbeat_includes_budget_snapshot_and_uses_cache(tmp_path):
     info = heartbeat_calls[-1]["json"]["info"]
     assert info["executor"] == "deucalion"
     assert "budget" in info
-    assert info["budget"]["accounts"][0]["account"] == "f202508843cpcaa0g"
+    assert info["budget"]["accounts"][0]["account"] == "example-gpu"
     assert info["budget"]["accounts"][1]["used_percent"] == 22.4
     assert "budget_refreshed_at" in info
     assert fake_ssh.billing_calls == 1
@@ -671,13 +671,13 @@ def test_deucalion_executor_syncs_progress_snapshot_during_execution(tmp_path, m
     session = DummySession()
     fake_ssh = FakeSSHClient(
         existing_paths={
-            "/projects/F202508843CPCAA0/tiagocalof",
-            "/projects/F202508843CPCAA0/tiagocalof/images/sim.sif",
+            "/scratch/batuta",
+            "/scratch/batuta/images/sim.sif",
         }
     )
 
     job_id = "job-progress"
-    remote_job_dir = f"/projects/F202508843CPCAA0/tiagocalof/runs/{job_id}"
+    remote_job_dir = f"/scratch/batuta/runs/{job_id}"
     remote_progress_file = f"{remote_job_dir}/data/jobs/{job_id}/progress/progress.json"
     fake_ssh.remote_files[remote_progress_file] = '{"step": 12}'
     fake_ssh.remote_files[f"{remote_job_dir}/slurm.out"] = "out\n"
@@ -688,7 +688,7 @@ def test_deucalion_executor_syncs_progress_snapshot_during_execution(tmp_path, m
         {
             "execution": {
                 "deucalion": {
-                    "sif_path": "/projects/F202508843CPCAA0/tiagocalof/images/sim.sif",
+                    "sif_path": "/scratch/batuta/images/sim.sif",
                 }
             }
         },
@@ -718,13 +718,13 @@ def test_deucalion_executor_sync_fallback_to_legacy_artifact_paths(tmp_path, mon
     session = DummySession()
     fake_ssh = FakeSSHClient(
         existing_paths={
-            "/projects/F202508843CPCAA0/tiagocalof",
-            "/projects/F202508843CPCAA0/tiagocalof/images/sim.sif",
+            "/scratch/batuta",
+            "/scratch/batuta/images/sim.sif",
         }
     )
 
     job_id = "job-legacy"
-    remote_job_dir = f"/projects/F202508843CPCAA0/tiagocalof/runs/{job_id}"
+    remote_job_dir = f"/scratch/batuta/runs/{job_id}"
     fake_ssh.remote_files[f"{remote_job_dir}/slurm.out"] = "legacy-out\n"
     fake_ssh.remote_files[f"{remote_job_dir}/slurm.err"] = "legacy-err\n"
     fake_ssh.existing_paths.update(
@@ -739,7 +739,7 @@ def test_deucalion_executor_sync_fallback_to_legacy_artifact_paths(tmp_path, mon
         {
             "execution": {
                 "deucalion": {
-                    "sif_path": "/projects/F202508843CPCAA0/tiagocalof/images/sim.sif",
+                    "sif_path": "/scratch/batuta/images/sim.sif",
                 }
             }
         },
@@ -769,8 +769,8 @@ def test_deucalion_executor_exec_mode_requires_executable(tmp_path, monkeypatch)
     session = DummySession()
     fake_ssh = FakeSSHClient(
         existing_paths={
-            "/projects/F202508843CPCAA0/tiagocalof",
-            "/projects/F202508843CPCAA0/tiagocalof/images/sim.sif",
+            "/scratch/batuta",
+            "/scratch/batuta/images/sim.sif",
         }
     )
 
@@ -779,7 +779,7 @@ def test_deucalion_executor_exec_mode_requires_executable(tmp_path, monkeypatch)
         {
             "execution": {
                 "deucalion": {
-                    "sif_path": "/projects/F202508843CPCAA0/tiagocalof/images/sim.sif",
+                    "sif_path": "/scratch/batuta/images/sim.sif",
                     "command_mode": "exec",
                 }
             }
@@ -816,9 +816,9 @@ def test_deucalion_executor_dataset_sync_default_always_replaces_existing(tmp_pa
     (shared_dir / "datasets" / "site_b" / "b.csv").write_text("b", encoding="utf-8")
 
     existing = {
-        "/projects/F202508843CPCAA0/tiagocalof",
-        "/projects/F202508843CPCAA0/tiagocalof/images/sim.sif",
-        "/projects/F202508843CPCAA0/tiagocalof/datasets/site_a/a.csv",
+        "/scratch/batuta",
+        "/scratch/batuta/images/sim.sif",
+        "/scratch/batuta/datasets/site_a/a.csv",
     }
     fake_ssh = FakeSSHClient(existing_paths=existing)
 
@@ -827,7 +827,7 @@ def test_deucalion_executor_dataset_sync_default_always_replaces_existing(tmp_pa
         {
             "execution": {
                 "deucalion": {
-                    "sif_path": "/projects/F202508843CPCAA0/tiagocalof/images/sim.sif",
+                    "sif_path": "/scratch/batuta/images/sim.sif",
                     "datasets": [
                         "datasets/site_a/a.csv",
                         "datasets/site_b/b.csv",
@@ -844,20 +844,20 @@ def test_deucalion_executor_dataset_sync_default_always_replaces_existing(tmp_pa
     agent._run_job({"job_id": "job-data", "config_path": "configs/demo.yaml", "job_name": "Data", "image": "calof/algorithms:latest"})
 
     copied_remote_paths = [remote for _local, remote, _recursive in fake_ssh.copy_to_calls]
-    assert "/projects/F202508843CPCAA0/tiagocalof/datasets/site_b/b.csv" in copied_remote_paths
-    assert "/projects/F202508843CPCAA0/tiagocalof/datasets/site_a/a.csv" in copied_remote_paths
-    assert any("rm -rf /projects/F202508843CPCAA0/tiagocalof/datasets/site_a/a.csv" in cmd for cmd in fake_ssh.commands)
-    assert any("rm -rf /projects/F202508843CPCAA0/tiagocalof/datasets/site_b/b.csv" in cmd for cmd in fake_ssh.commands)
-    assert any("mkdir -p /projects/F202508843CPCAA0/tiagocalof/runs/job-data/data/datasets" in cmd for cmd in fake_ssh.commands)
+    assert "/scratch/batuta/datasets/site_b/b.csv" in copied_remote_paths
+    assert "/scratch/batuta/datasets/site_a/a.csv" in copied_remote_paths
+    assert any("rm -rf /scratch/batuta/datasets/site_a/a.csv" in cmd for cmd in fake_ssh.commands)
+    assert any("rm -rf /scratch/batuta/datasets/site_b/b.csv" in cmd for cmd in fake_ssh.commands)
+    assert any("mkdir -p /scratch/batuta/runs/job-data/data/datasets" in cmd for cmd in fake_ssh.commands)
     assert any(
-        "cp -a /projects/F202508843CPCAA0/tiagocalof/datasets/site_a/a.csv "
-        "/projects/F202508843CPCAA0/tiagocalof/runs/job-data/data/datasets/site_a/a.csv"
+        "cp -a /scratch/batuta/datasets/site_a/a.csv "
+        "/scratch/batuta/runs/job-data/data/datasets/site_a/a.csv"
         in cmd
         for cmd in fake_ssh.commands
     )
     assert any(
-        "cp -a /projects/F202508843CPCAA0/tiagocalof/datasets/site_b/b.csv "
-        "/projects/F202508843CPCAA0/tiagocalof/runs/job-data/data/datasets/site_b/b.csv"
+        "cp -a /scratch/batuta/datasets/site_b/b.csv "
+        "/scratch/batuta/runs/job-data/data/datasets/site_b/b.csv"
         in cmd
         for cmd in fake_ssh.commands
     )
@@ -879,9 +879,9 @@ def test_deucalion_executor_dataset_sync_exists_mode_skips_existing(tmp_path, mo
     (shared_dir / "datasets" / "site_b" / "b.csv").write_text("b", encoding="utf-8")
 
     existing = {
-        "/projects/F202508843CPCAA0/tiagocalof",
-        "/projects/F202508843CPCAA0/tiagocalof/images/sim.sif",
-        "/projects/F202508843CPCAA0/tiagocalof/datasets/site_a/a.csv",
+        "/scratch/batuta",
+        "/scratch/batuta/images/sim.sif",
+        "/scratch/batuta/datasets/site_a/a.csv",
     }
     fake_ssh = FakeSSHClient(existing_paths=existing)
 
@@ -890,7 +890,7 @@ def test_deucalion_executor_dataset_sync_exists_mode_skips_existing(tmp_path, mo
         {
             "execution": {
                 "deucalion": {
-                    "sif_path": "/projects/F202508843CPCAA0/tiagocalof/images/sim.sif",
+                    "sif_path": "/scratch/batuta/images/sim.sif",
                     "datasets": [
                         "datasets/site_a/a.csv",
                         "datasets/site_b/b.csv",
@@ -915,9 +915,9 @@ def test_deucalion_executor_dataset_sync_exists_mode_skips_existing(tmp_path, mo
     agent._run_job({"job_id": "job-data-exists", "config_path": "configs/demo.yaml", "job_name": "DataExists", "image": "calof/algorithms:latest"})
 
     copied_remote_paths = [remote for _local, remote, _recursive in fake_ssh.copy_to_calls]
-    assert "/projects/F202508843CPCAA0/tiagocalof/datasets/site_b/b.csv" in copied_remote_paths
-    assert "/projects/F202508843CPCAA0/tiagocalof/datasets/site_a/a.csv" not in copied_remote_paths
-    assert not any("rm -rf /projects/F202508843CPCAA0/tiagocalof/datasets/site_a/a.csv" in cmd for cmd in fake_ssh.commands)
+    assert "/scratch/batuta/datasets/site_b/b.csv" in copied_remote_paths
+    assert "/scratch/batuta/datasets/site_a/a.csv" not in copied_remote_paths
+    assert not any("rm -rf /scratch/batuta/datasets/site_a/a.csv" in cmd for cmd in fake_ssh.commands)
 
     status_calls = [call["json"] for call in session.calls if call["url"].endswith("/job-status")]
     final_details = status_calls[-1]["details"]
@@ -935,8 +935,8 @@ def test_deucalion_executor_dataset_directory_uses_recursive_copy(tmp_path, monk
 
     fake_ssh = FakeSSHClient(
         existing_paths={
-            "/projects/F202508843CPCAA0/tiagocalof",
-            "/projects/F202508843CPCAA0/tiagocalof/images/sim.sif",
+            "/scratch/batuta",
+            "/scratch/batuta/images/sim.sif",
         }
     )
 
@@ -945,7 +945,7 @@ def test_deucalion_executor_dataset_directory_uses_recursive_copy(tmp_path, monk
         {
             "execution": {
                 "deucalion": {
-                    "sif_path": "/projects/F202508843CPCAA0/tiagocalof/images/sim.sif",
+                    "sif_path": "/scratch/batuta/images/sim.sif",
                     "datasets": ["datasets/site_dir"],
                 }
             }
@@ -978,15 +978,15 @@ def test_deucalion_executor_stop_requested(tmp_path, monkeypatch):
     session.status_responses = ["stop_requested"]
     fake_ssh = FakeSSHClient(
         existing_paths={
-            "/projects/F202508843CPCAA0/tiagocalof",
-            "/projects/F202508843CPCAA0/tiagocalof/images/sim.sif",
+            "/scratch/batuta",
+            "/scratch/batuta/images/sim.sif",
         }
     )
     cancel_called = {"value": False}
 
     _write_config(
         shared_dir,
-        {"execution": {"deucalion": {"sif_path": "/projects/F202508843CPCAA0/tiagocalof/images/sim.sif"}}},
+        {"execution": {"deucalion": {"sif_path": "/scratch/batuta/images/sim.sif"}}},
     )
 
     monkeypatch.setattr(deucalion_executor_module, "sbatch_submit", lambda *args, **kwargs: "555")
@@ -1013,15 +1013,15 @@ def test_deucalion_executor_stops_when_backend_requeues(tmp_path, monkeypatch):
     session.status_responses = ["queued"]
     fake_ssh = FakeSSHClient(
         existing_paths={
-            "/projects/F202508843CPCAA0/tiagocalof",
-            "/projects/F202508843CPCAA0/tiagocalof/images/sim.sif",
+            "/scratch/batuta",
+            "/scratch/batuta/images/sim.sif",
         }
     )
     cancel_called = {"value": False}
 
     _write_config(
         shared_dir,
-        {"execution": {"deucalion": {"sif_path": "/projects/F202508843CPCAA0/tiagocalof/images/sim.sif"}}},
+        {"execution": {"deucalion": {"sif_path": "/scratch/batuta/images/sim.sif"}}},
     )
 
     monkeypatch.setattr(deucalion_executor_module, "sbatch_submit", lambda *args, **kwargs: "556")
@@ -1048,15 +1048,15 @@ def test_deucalion_executor_stops_when_backend_marks_failed(tmp_path, monkeypatc
     session.status_responses = ["failed"]
     fake_ssh = FakeSSHClient(
         existing_paths={
-            "/projects/F202508843CPCAA0/tiagocalof",
-            "/projects/F202508843CPCAA0/tiagocalof/images/sim.sif",
+            "/scratch/batuta",
+            "/scratch/batuta/images/sim.sif",
         }
     )
     cancel_called = {"value": False}
 
     _write_config(
         shared_dir,
-        {"execution": {"deucalion": {"sif_path": "/projects/F202508843CPCAA0/tiagocalof/images/sim.sif"}}},
+        {"execution": {"deucalion": {"sif_path": "/scratch/batuta/images/sim.sif"}}},
     )
 
     monkeypatch.setattr(deucalion_executor_module, "sbatch_submit", lambda *args, **kwargs: "557")
@@ -1082,13 +1082,13 @@ def test_deucalion_executor_cancels_slurm_when_attempt_is_revoked(tmp_path, monk
     session = DummySession()
     fake_ssh = FakeSSHClient(
         existing_paths={
-            "/projects/F202508843CPCAA0/tiagocalof",
-            "/projects/F202508843CPCAA0/tiagocalof/images/sim.sif",
+            "/scratch/batuta",
+            "/scratch/batuta/images/sim.sif",
         }
     )
     _write_config(
         shared_dir,
-        {"execution": {"deucalion": {"sif_path": "/projects/F202508843CPCAA0/tiagocalof/images/sim.sif"}}},
+        {"execution": {"deucalion": {"sif_path": "/scratch/batuta/images/sim.sif"}}},
     )
     monkeypatch.setattr(deucalion_executor_module, "sbatch_submit", lambda *args, **kwargs: "558")
     states = iter([SlurmState(state="RUNNING"), SlurmState(state="RUNNING")])
@@ -1129,14 +1129,14 @@ def test_deucalion_executor_unknown_timeout(tmp_path, monkeypatch):
     session = DummySession()
     fake_ssh = FakeSSHClient(
         existing_paths={
-            "/projects/F202508843CPCAA0/tiagocalof",
-            "/projects/F202508843CPCAA0/tiagocalof/images/sim.sif",
+            "/scratch/batuta",
+            "/scratch/batuta/images/sim.sif",
         }
     )
 
     _write_config(
         shared_dir,
-        {"execution": {"deucalion": {"sif_path": "/projects/F202508843CPCAA0/tiagocalof/images/sim.sif"}}},
+        {"execution": {"deucalion": {"sif_path": "/scratch/batuta/images/sim.sif"}}},
     )
 
     monkeypatch.setattr(deucalion_executor_module, "sbatch_submit", lambda *args, **kwargs: "unknown-1")
@@ -1173,14 +1173,14 @@ def test_deucalion_executor_unreachable_timeout(tmp_path, monkeypatch):
     session = DummySession()
     fake_ssh = FakeSSHClient(
         existing_paths={
-            "/projects/F202508843CPCAA0/tiagocalof",
-            "/projects/F202508843CPCAA0/tiagocalof/images/sim.sif",
+            "/scratch/batuta",
+            "/scratch/batuta/images/sim.sif",
         }
     )
 
     _write_config(
         shared_dir,
-        {"execution": {"deucalion": {"sif_path": "/projects/F202508843CPCAA0/tiagocalof/images/sim.sif"}}},
+        {"execution": {"deucalion": {"sif_path": "/scratch/batuta/images/sim.sif"}}},
     )
 
     monkeypatch.setattr(deucalion_executor_module, "sbatch_submit", lambda *args, **kwargs: "999")
@@ -1220,14 +1220,14 @@ def test_deucalion_executor_completed_but_artifact_sync_failure_marks_failed(tmp
     session = DummySession()
 
     job_id = "job-artifact-fail"
-    remote_job_dir = f"/projects/F202508843CPCAA0/tiagocalof/runs/{job_id}"
+    remote_job_dir = f"/scratch/batuta/runs/{job_id}"
     remote_data_job_dir = f"{remote_job_dir}/data/jobs/{job_id}"
     results_path = f"{remote_data_job_dir}/results"
 
     fake_ssh = FakeSSHClient(
         existing_paths={
-            "/projects/F202508843CPCAA0/tiagocalof",
-            "/projects/F202508843CPCAA0/tiagocalof/images/sim.sif",
+            "/scratch/batuta",
+            "/scratch/batuta/images/sim.sif",
             results_path,
             f"{remote_data_job_dir}/progress",
         },
@@ -1238,7 +1238,7 @@ def test_deucalion_executor_completed_but_artifact_sync_failure_marks_failed(tmp
 
     _write_config(
         shared_dir,
-        {"execution": {"deucalion": {"sif_path": "/projects/F202508843CPCAA0/tiagocalof/images/sim.sif"}}},
+        {"execution": {"deucalion": {"sif_path": "/scratch/batuta/images/sim.sif"}}},
     )
 
     monkeypatch.setattr(deucalion_executor_module, "sbatch_submit", lambda *args, **kwargs: "901")
@@ -1265,14 +1265,14 @@ def test_deucalion_executor_artifact_sync_transient_failure_keeps_finished(tmp_p
     session = DummySession()
 
     job_id = "job-artifact-retry"
-    remote_job_dir = f"/projects/F202508843CPCAA0/tiagocalof/runs/{job_id}"
+    remote_job_dir = f"/scratch/batuta/runs/{job_id}"
     remote_data_job_dir = f"{remote_job_dir}/data/jobs/{job_id}"
     results_path = f"{remote_data_job_dir}/results"
 
     fake_ssh = FakeSSHClient(
         existing_paths={
-            "/projects/F202508843CPCAA0/tiagocalof",
-            "/projects/F202508843CPCAA0/tiagocalof/images/sim.sif",
+            "/scratch/batuta",
+            "/scratch/batuta/images/sim.sif",
             results_path,
             f"{remote_data_job_dir}/progress",
         },
@@ -1283,7 +1283,7 @@ def test_deucalion_executor_artifact_sync_transient_failure_keeps_finished(tmp_p
 
     _write_config(
         shared_dir,
-        {"execution": {"deucalion": {"sif_path": "/projects/F202508843CPCAA0/tiagocalof/images/sim.sif"}}},
+        {"execution": {"deucalion": {"sif_path": "/scratch/batuta/images/sim.sif"}}},
     )
 
     monkeypatch.setattr(deucalion_executor_module, "sbatch_submit", lambda *args, **kwargs: "902")
@@ -1309,15 +1309,15 @@ def test_deucalion_executor_syncs_bundle_and_resolved_config_on_terminal(tmp_pat
     session = DummySession()
 
     job_id = "job-bundle-config-sync"
-    remote_job_dir = f"/projects/F202508843CPCAA0/tiagocalof/runs/{job_id}"
+    remote_job_dir = f"/scratch/batuta/runs/{job_id}"
     remote_data_job_dir = f"{remote_job_dir}/data/jobs/{job_id}"
     remote_bundle_dir = f"{remote_data_job_dir}/bundle"
     remote_config_resolved = f"{remote_data_job_dir}/config.resolved.yaml"
 
     fake_ssh = FakeSSHClient(
         existing_paths={
-            "/projects/F202508843CPCAA0/tiagocalof",
-            "/projects/F202508843CPCAA0/tiagocalof/images/sim.sif",
+            "/scratch/batuta",
+            "/scratch/batuta/images/sim.sif",
             f"{remote_data_job_dir}/results",
             f"{remote_data_job_dir}/progress",
             remote_bundle_dir,
@@ -1329,7 +1329,7 @@ def test_deucalion_executor_syncs_bundle_and_resolved_config_on_terminal(tmp_pat
 
     _write_config(
         shared_dir,
-        {"execution": {"deucalion": {"sif_path": "/projects/F202508843CPCAA0/tiagocalof/images/sim.sif"}}},
+        {"execution": {"deucalion": {"sif_path": "/scratch/batuta/images/sim.sif"}}},
     )
 
     monkeypatch.setattr(deucalion_executor_module, "sbatch_submit", lambda *args, **kwargs: "904")
@@ -1369,7 +1369,7 @@ def test_deucalion_executor_syncs_mlflow_run_from_remote_file_store(tmp_path, mo
     session = DummySession()
 
     job_id = "job-mlflow-sync"
-    remote_job_dir = f"/projects/F202508843CPCAA0/tiagocalof/runs/{job_id}"
+    remote_job_dir = f"/scratch/batuta/runs/{job_id}"
     remote_data_job_dir = f"{remote_job_dir}/data/jobs/{job_id}"
     remote_data_dir = f"{remote_job_dir}/data"
     remote_mlruns_root = f"{remote_data_dir}/mlflow/mlruns"
@@ -1381,8 +1381,8 @@ def test_deucalion_executor_syncs_mlflow_run_from_remote_file_store(tmp_path, mo
 
     fake_ssh = FakeSSHClient(
         existing_paths={
-            "/projects/F202508843CPCAA0/tiagocalof",
-            "/projects/F202508843CPCAA0/tiagocalof/images/sim.sif",
+            "/scratch/batuta",
+            "/scratch/batuta/images/sim.sif",
             f"{remote_data_job_dir}/results",
             f"{remote_data_job_dir}/progress",
             remote_run_dir,
@@ -1402,7 +1402,7 @@ def test_deucalion_executor_syncs_mlflow_run_from_remote_file_store(tmp_path, mo
 
     _write_config(
         shared_dir,
-        {"execution": {"deucalion": {"sif_path": "/projects/F202508843CPCAA0/tiagocalof/images/sim.sif"}}},
+        {"execution": {"deucalion": {"sif_path": "/scratch/batuta/images/sim.sif"}}},
     )
 
     monkeypatch.setattr(deucalion_executor_module, "sbatch_submit", lambda *args, **kwargs: "903")

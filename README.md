@@ -34,3 +34,7 @@ See the [runtime guide](docs/worker_runtime_overview.md) for payloads, attempt f
 ## Development
 
 Use Python 3.10 or later in a virtual environment. Install with `pip install -e '.[test]'` and run `pytest`. The [standard Dockerfile](Dockerfile) and [Union Dockerfile](Dockerfile.union) package different executors.
+
+For installation instructions and pinned examples, see the [Batuta quickstart](https://github.com/Soft-CPS-Research-Group/batuta).
+
+Before updating an existing installation, make its Orchestrator URL, worker ID, shared storage, Union endpoint and project, and Slurm directory and accounts explicit in private deployment settings as applicable. Read the [worker runtime guide](docs/worker_runtime_overview.md) for variable names.

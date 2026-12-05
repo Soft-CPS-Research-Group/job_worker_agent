@@ -6,7 +6,7 @@ from pathlib import PurePosixPath
 from typing import Any, Mapping
 
 
-DEFAULT_DEUCALION_REMOTE_ROOT = "/projects/F202508843CPCAA0/tiagocalof"
+DEFAULT_DEUCALION_REMOTE_ROOT = "/scratch/batuta"
 
 DEUCALION_PARTITION_WALLTIME_LIMIT_SECONDS = {
     "dev-arm": 4 * 60 * 60,
@@ -149,14 +149,16 @@ def _parse_slurm_time_limit_seconds(value: Any) -> int:
     return total
 
 
-def _validate_deucalion_walltime(profile: SlurmProfile) -> None:
+def _validate_deucalion_walltime(profile: SlurmProfile, *, deucalion_defaults: bool) -> None:
+    requested_seconds = _parse_slurm_time_limit_seconds(profile.time_limit)
+    if not deucalion_defaults:
+        return
     partition = profile.partition.strip().lower()
     max_seconds = DEUCALION_PARTITION_WALLTIME_LIMIT_SECONDS.get(partition)
     if max_seconds is None:
         allowed = ", ".join(DEUCALION_PARTITION_WALLTIME_LIMIT_SECONDS)
         raise ValueError(f"Unknown Deucalion partition {profile.partition!r}. Allowed: {allowed}")
 
-    requested_seconds = _parse_slurm_time_limit_seconds(profile.time_limit)
     if requested_seconds > max_seconds:
         max_label = _format_walltime_limit(max_seconds)
         raise ValueError(
@@ -264,12 +266,12 @@ def resolve_deucalion_job_config(
         gpus = 1
 
     account_default = env.get("DEUCALION_SLURM_ACCOUNT_GPU") if gpus > 0 else env.get("DEUCALION_SLURM_ACCOUNT_CPU")
-    if not account_default:
-        account_default = "f202508843cpcaa0g" if gpus > 0 else "f202508843cpcaa0x"
+    account_default = account_default or ""
 
     partition_default = env.get("DEUCALION_SLURM_PARTITION_GPU") if gpus > 0 else env.get("DEUCALION_SLURM_PARTITION_CPU")
+    deucalion_defaults = env.get("WORKER_ID", "deucalion") == "deucalion"
     if not partition_default:
-        partition_default = "normal-a100-80" if gpus > 0 else "normal-x86"
+        partition_default = ("normal-a100-80" if gpus > 0 else "normal-x86") if deucalion_defaults else ""
 
     profile = SlurmProfile(
         account=_as_str(_pick(source, "account"), account_default),
@@ -294,7 +296,7 @@ def resolve_deucalion_job_config(
         raise ValueError(
             f"Deucalion gpus={profile.gpus} requires a GPU partition, got {profile.partition!r}"
         )
-    _validate_deucalion_walltime(profile)
+    _validate_deucalion_walltime(profile, deucalion_defaults=deucalion_defaults)
 
     remote_root = _as_str(
         env.get("DEUCALION_REMOTE_ROOT"),

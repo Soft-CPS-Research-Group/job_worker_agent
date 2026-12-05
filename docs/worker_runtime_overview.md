@@ -76,7 +76,7 @@ When the server provides an attempt number and token, echo them on status update
 - **Log file:** `<shared_dir>/jobs/<job_id>/logs/<job_id>.log` (directories are
   created automatically).
 
-## Union INESC TEC mode
+## Union mode
 
 The Union bridge uses the dedicated `Dockerfile.union` image. It packages the
 resolved config and referenced datasets, uploads them to Union object storage,
@@ -89,14 +89,14 @@ once and includes it in active-job heartbeats for the host details UI.
 Example settings for a Union bridge (use the endpoint, project, credentials and published runner image selected for your installation):
 
 ```bash
-WORKER_ID=union-inesctec
+WORKER_ID=cloud-01
 WORKER_EXECUTOR=union
 WORKER_MAX_ACTIVE_JOBS=10
 UNION_AUTH_MODE=device_flow
 UNION_OBJECT_STORE_CA_FILE=/run/secrets/union_object_store_ca.pem
-UNION_ENDPOINT=dns:///inesctec.hosted.unionai.cloud
-UNION_ORG=inesctec
-UNION_PROJECT=humanise-energaize
+UNION_ENDPOINT=dns:///union.example.org
+UNION_ORG=example-org
+UNION_PROJECT=batuta-example
 UNION_DOMAIN=development
 UNION_RUNNER_IMAGE=calof/job_worker_agent:union-latest
 UNION_GPU_COUNT=1
@@ -153,7 +153,7 @@ API-key mode remains available by setting `UNION_AUTH_MODE=api_key` and mounting
 ## Deucalion execution details
 
 - The worker connects to Deucalion over SSH and validates remote prerequisites:
-  - remote root exists (default `/projects/F202508843CPCAA0/tiagocalof`)
+  - remote root exists (default `/scratch/batuta`)
   - configured `.sif` exists (or is rebuilt from `sif_image` when allowed)
   - optional `execution.deucalion.required_paths` exist
 - The worker writes config + sbatch script under:
@@ -218,7 +218,7 @@ Deucalion-only variables:
 | `DEUCALION_SSH_PORT` | SSH port (default `22`). |
 | `DEUCALION_SSH_KEY_PATH` | Path inside container to private key (recommended mount RO). |
 | `DEUCALION_SSH_KNOWN_HOSTS` | Path inside container to known_hosts file (recommended mount RO). |
-| `DEUCALION_REMOTE_ROOT` | Remote root directory (default `/projects/F202508843CPCAA0/tiagocalof`). |
+| `DEUCALION_REMOTE_ROOT` | Remote root directory (default `/scratch/batuta`). |
 | `DEUCALION_SIF_REPOSITORY` | OCI repository containing pre-built SIF artifacts (default `calof/opeva_simulator_sif`). |
 | `DEUCALION_SIF_REGISTRY` | OCI registry host for SIF artifacts (default `docker.io`). |
 | `DEUCALION_SIF_REMOTE_CACHE_DIR` | Remote versioned cache directory for downloaded `.sif` files (default `<remote_root>/images/cache`). |
@@ -239,7 +239,7 @@ Deucalion-only variables:
 | `DEUCALION_SYNC_INTERVAL` | Remote log sync interval in seconds (default `15`). |
 | `DEUCALION_UNREACHABLE_GRACE_SECONDS` | Grace window before failing unreachable jobs (default `900`). |
 | `DEUCALION_UNKNOWN_STATE_TIMEOUT_SECONDS` | Max seconds to tolerate continuous `UNKNOWN` state before failing (`300`). |
-| `DEUCALION_SLURM_ACCOUNT_CPU/GPU` | Default Slurm accounts (`f202508843cpcaa0x` / `f202508843cpcaa0g`). |
+| `DEUCALION_SLURM_ACCOUNT_CPU/GPU` | Optional accounts for CPU and GPU jobs. If omitted, Slurm uses the login account’s default allocation. |
 | `DEUCALION_SLURM_PARTITION_CPU/GPU` | Default partitions (`normal-x86` / `normal-a100-80`). |
 | `DEUCALION_SLURM_TIME` | Default time limit, e.g. `04:00:00`. |
 | `DEUCALION_SLURM_CPUS_PER_TASK` | Default CPU cores per task. |

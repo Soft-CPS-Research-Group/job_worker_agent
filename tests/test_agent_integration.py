@@ -458,7 +458,7 @@ def test_worker_remaps_orchestrator_data_volume_to_local_shared_dir(tmp_path):
     docker_client = ScriptedDockerClient([job])
     agent = WorkerAgent(
         server_url="http://backend",
-        worker_id="tiago-laptop",
+        worker_id="demo-user",
         shared_dir=str(shared_dir),
         image="test-image",
         poll_interval=0.01,
