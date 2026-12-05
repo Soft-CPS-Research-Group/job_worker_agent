@@ -41,7 +41,7 @@ Environment overrides (export before running):
   SHUTDOWN_TIMEOUT       Seconds to wait for graceful stop (default: 120)
   LEAVE_MOUNT            Set to 1 to keep the share mounted after stop
   PULL_BEFORE_START      Set to 1 to docker compose pull before start (default: 0)
-  VPN_CONNECTION         NetworkManager VPN connection name (default: deinet)
+  VPN_CONNECTION         NetworkManager VPN connection name (no default; empty skips the VPN)
   VPN_REQUIRED           Set to 0 to skip VPN checks (default: 1)
   VPN_WATCHDOG           Set to 0 to disable background VPN/NFS watchdog (default: 1)
   VPN_CHECK_INTERVAL     Watchdog interval seconds (default: 30)
@@ -87,7 +87,7 @@ OPEVA_SHARED_DIR="${OPEVA_SHARED_DIR:-${MOUNT_POINT}}"
 SHUTDOWN_TIMEOUT="${SHUTDOWN_TIMEOUT:-120}"
 LEAVE_MOUNT="${LEAVE_MOUNT:-0}"
 PULL_BEFORE_START="${PULL_BEFORE_START:-0}"
-VPN_CONNECTION="${VPN_CONNECTION:-deinet}"
+VPN_CONNECTION="${VPN_CONNECTION:-}"
 VPN_REQUIRED="${VPN_REQUIRED:-1}"
 VPN_WATCHDOG="${VPN_WATCHDOG:-1}"
 VPN_CHECK_INTERVAL="${VPN_CHECK_INTERVAL:-30}"
