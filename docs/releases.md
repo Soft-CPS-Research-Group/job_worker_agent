@@ -45,9 +45,10 @@ Union workers accept frozen source snapshots on an existing Algorithms image. Ea
 6. Commit and tag.
 7. Push `main` and tag `vX.Y.Z`.
 8. Verify GitHub Actions pushed Docker tags:
-   - `calof/job_worker_agent:<commit-sha>`
-   - `calof/job_worker_agent:latest` from `main`
-   - `calof/job_worker_agent:vX.Y.Z` from release tags
+   - Standard worker, Linux amd64 and arm64: `<commit-sha>`, `latest` from
+     `main` and `vX.Y.Z` from release tags.
+   - Union bridge and runner, Linux amd64: `union-<commit-sha>`, `union-latest`
+     from `main` and `union-vX.Y.Z` from release tags. Use matching builds.
 
 ## v0.7.0 — one worker control API
 

@@ -1,0 +1,24 @@
+# Working on the Job Worker Agent
+
+This worker claims already-resolved execution payloads from the [Job Orchestrator](https://github.com/Soft-CPS-Research-Group/job_orchestrator_agent), runs them through Docker, Deucalion or Union, and reports attempt status and artifacts. The Orchestrator owns the queue, worker eligibility and submission identity. AI Training supplies jobs through the execution client API. The worker uses the private `/api/agent` control plane and execution storage. The worker image packages the executor. The job image runs the algorithm or simulator.
+
+## Find the owning path
+
+| Change | Entry points and tests |
+| --- | --- |
+| CLI, heartbeat, claims, stop or attempt fence | [CLI](worker_agent/cli.py), [agent loop and status transport](worker_agent/agent.py), [executor interface](worker_agent/executors/base.py). Check [agent](tests/test_agent.py), [CLI](tests/test_cli.py) and [agent integration](tests/test_agent_integration.py). |
+| Docker GPU, mounts, logs and cleanup | [Docker executor](worker_agent/executors/docker_executor.py), [volume and attempt helpers](worker_agent/agent.py), [local Compose](docker-compose.local.yml) and [Docker integration tests](tests/test_agent_integration.py). |
+| Slurm, SSH, SIF or datasets | [Deucalion executor](worker_agent/executors/deucalion_executor.py), [config](worker_agent/deucalion/config.py), [Slurm](worker_agent/deucalion/slurm.py) and [SSH](worker_agent/deucalion/ssh_client.py). Check [executor](tests/test_deucalion_executor.py), [config](tests/test_deucalion_config.py), [Slurm](tests/test_deucalion_slurm.py) and [SSH](tests/test_ssh_client.py). |
+| Union submission, live telemetry, source or recovery | [Union executor](worker_agent/executors/union_executor.py), [client](worker_agent/union/client.py), [runner](worker_agent/union/runner.py), [archives](worker_agent/union/archive.py), [events](worker_agent/union/events.py) and [source runner](worker_agent/union/source_trial.py). Check [Union behavior](tests/test_union_support.py) and [source integrity](tests/test_source_trial.py). |
+
+## Preserve these contracts
+
+- Claims advertise `attempt_fencing_v1`, plus `attempt_artifacts_v1` on Docker or `algorithms_source_v1` on Union. Use the job ID, worker ID, attempt number and token from the same dispatch when reporting status. A 409 with `detail.code=stale_job_attempt` revokes the attempt. Stop the superseded execution and keep general state conflicts separate. Redact tokens and deduplicate retryable terminal reports per attempt. [Worker protocol](docs/worker_runtime_overview.md#job-payload-contract)
+- Use the dispatched image, command and mount paths. Bind shared job files at `/data` in Docker. With remapping, the shared path must also be valid on the Docker daemon host. Follow a validated `artifact_job_dir` for attempt-isolated logs and storage manifests. Keep agent logs, job logs and progress separate. Preserve executor cleanup scope and the configured GPU fallback policy. Deucalion requires a tagged job image for SIF selection and site-specific Slurm directories, accounts and partitions. [Docker](docs/worker_runtime_overview.md#docker-execution-details) · [Deucalion](docs/worker_runtime_overview.md#deucalion-execution-details)
+- Union stages immutable inputs in object storage and uses a stable run name per job and attempt. Keep the durable `.worker/union.json`, recovery request, artifact installation, remote cleanup and terminal acknowledgement as separate steps. Successful compute reaches `recovering` until results are installed. Carry retry, stop and result-size checks across restarts without resubmitting the run. Follow the runner's active attempt for progress and keep wrapper and attempt log streams separate. [Union recovery](docs/worker_runtime_overview.md#union-mode)
+- For operator source runs, preserve the archive digest, bound image, per-attempt source receipt and the existing filesystem, network and privilege restrictions. Keep structured runner events separate from algorithm output and worker-owned state separate from trial artifacts. Use matching Union bridge and runner builds. [Source execution](docs/worker_runtime_overview.md#union-source-execution)
+
+## Run, verify and release
+
+- Use Python 3.11 to match CI and Docker, install `.[test]` and run `python -m pytest -q`. The mocked suite exercises executor and recovery behavior without starting live jobs. GPU source-trial validation is a separate opt-in check on a compatible target. [Development](README.md#development)
+- The [CI workflow](.github/workflows/ci.yml) tests before publishing the standard Linux amd64/arm64 worker and the Linux amd64 Union bridge/runner. Main pushes publish `latest` and `union-latest`. Version tags also publish matching version tags for each image. Update both version declarations and record executor and protocol changes in [releases](docs/releases.md). Drain active work before image replacement.

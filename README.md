@@ -1,24 +1,24 @@
 # Job Worker Agent
 
-The agent claims jobs from the [Job Orchestrator](https://github.com/Soft-CPS-Research-Group/job_orchestrator_agent), runs the selected job image and reports the outcome. The **agent image** contains the worker; the **job image** contains the algorithm or simulator. Version 0.7.0 uses the agent status API in Orchestrator 1.4.0 or later. Workers do not need AI Training credentials or database access.
+The agent claims jobs from the [Job Orchestrator](https://github.com/Soft-CPS-Research-Group/job_orchestrator_agent), runs the selected job image and reports the outcome. The **agent image** contains the worker. The **job image** contains the algorithm or simulator. The worker control API requires Orchestrator 1.4.0 or later. Frozen source runs use the source execution support introduced in Orchestrator 1.6.0. Worker configuration needs the Orchestrator and the executor's execution storage. [Agent guide](AGENTS.md)
 
 | Destination | Execution and storage | Setup |
 | --- | --- | --- |
 | CPU or GPU Docker host | The local Docker daemon starts the job with the shared data mounted at `/data`. | See below. |
 | Laptop on VPN | Same Docker executor; the helper mounts NFS and handles shutdown. | [Laptop setup and checks](docs/laptop_worker_notes.md) |
-| Union | The bridge uploads inputs, starts a remote GPU run and retrieves results. Remote tasks do not require NFS. | [Union settings, authentication and recovery](docs/worker_runtime_overview.md#union-inesc-tec-mode) |
+| Union | The bridge uploads inputs, starts a remote GPU run and retrieves results. Remote tasks use object storage. | [Union settings, authentication and recovery](docs/worker_runtime_overview.md#union-mode) |
 | Deucalion | SSH, Slurm and a Singularity image for installations using this executor. | [Runtime guide](docs/worker_runtime_overview.md#deucalion-execution-details) |
 
 ## Start a Docker worker
 
-On a host with Docker Compose and the data share **already mounted**, configure the variables below for that host. Use a unique worker ID known to the Orchestrator and a server URL reachable **from inside the agent container**. Both shared-directory variables should point to the mounted directory on the Docker host when volume remapping is enabled.
+On a host with Docker Compose and the data share **already mounted**, configure the variables below for that host. Use a unique worker ID known to the Orchestrator and a server URL reachable **from inside the agent container**. Set `WORKER_AGENT_IMAGE` to the reviewed release tag or digest for the installation. Both shared-directory variables should point to the mounted directory on the Docker host when volume remapping is enabled.
 
 ```sh
 export WORKER_ID=worker-a
 export WORKER_CONTAINER_NAME="job-worker-$WORKER_ID"
 export OPEVA_SERVER=http://orchestrator.example:8011
 export LOCAL_SHARED_DIR=/mnt/opeva_shared OPEVA_SHARED_DIR=/mnt/opeva_shared
-export WORKER_AGENT_IMAGE=calof/job_worker_agent:be7684f2218a4010a07a4d78ce4d4b1cd8cec8a4
+export WORKER_AGENT_IMAGE="${WORKER_AGENT_IMAGE:?Set the reviewed worker release image}"
 mountpoint -q "$LOCAL_SHARED_DIR" && docker compose -f docker-compose.local.yml up -d
 docker compose -f docker-compose.local.yml logs --tail=50
 ```
@@ -33,7 +33,13 @@ See the [runtime guide](docs/worker_runtime_overview.md) for payloads, attempt f
 
 ## Development
 
-Use Python 3.10 or later in a virtual environment. Install with `pip install -e '.[test]'` and run `pytest`. The [standard Dockerfile](Dockerfile) and [Union Dockerfile](Dockerfile.union) package different executors.
+The package supports Python 3.10+. Use Python 3.11 for parity with CI and the
+container builds. In a fresh virtual environment, run
+`python -m pip install -e '.[test]'` and `python -m pytest -q`. The mocked tests
+do not need deployment credentials. The [GPU source trial check](tests/test_source_cuda.py)
+is opt-in through `SOURCE_TRIAL_TOOLS` and requires the compatible GPU runner
+environment. The [standard Dockerfile](Dockerfile) and [Union Dockerfile](Dockerfile.union)
+package different executors.
 
 For installation instructions and pinned examples, see the [Batuta quickstart](https://github.com/Soft-CPS-Research-Group/batuta).
 
