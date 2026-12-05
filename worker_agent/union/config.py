@@ -54,6 +54,7 @@ class UnionConfig:
     recovery_min_free_gib: int
     recovery_unknown_size_multiplier: int
     recovery_retry_interval_seconds: int
+    worker_id: str = "union-worker"
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> "UnionConfig":
@@ -64,10 +65,11 @@ class UnionConfig:
             raise ValueError("UNION_AUTH_MODE must be 'api_key' or 'device_flow'")
         api_key_raw = str(env.get("FLYTE_API_KEY_FILE", "/run/secrets/union_api_key")).strip()
         return cls(
+            worker_id=_required(env, "WORKER_ID", "union-worker"),
             auth_mode=auth_mode,
-            endpoint=_required(env, "UNION_ENDPOINT", "dns:///inesctec.hosted.unionai.cloud"),
-            org=_required(env, "UNION_ORG", "inesctec"),
-            project=_required(env, "UNION_PROJECT", "humanise-energaize"),
+            endpoint=_required(env, "UNION_ENDPOINT", "dns:///union.example.org"),
+            org=_required(env, "UNION_ORG", "example-org"),
+            project=_required(env, "UNION_PROJECT", "batuta-example"),
             domain=_required(env, "UNION_DOMAIN", "development"),
             api_key_file=Path(api_key_raw) if auth_mode == "api_key" else None,
             runner_image=_required(env, "UNION_RUNNER_IMAGE", "calof/job_worker_agent:union-latest"),

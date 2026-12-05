@@ -22,7 +22,7 @@ Example:
   sudo $0 \
     --server http://job_orchestrator_agent:8011 \
     --worker-id worker-a \
-    --nfs-server 10.0.0.5 \
+    --nfs-server orchestrator.example.org \
     --nfs-export /opt/opeva_shared_data
 USAGE
 }

@@ -88,7 +88,7 @@ class UnionExecutor(BaseExecutor):
     ) -> None:
         self.runtime = runtime
         self.env = dict(env or os.environ)
-        self.config = UnionConfig.from_env(self.env)
+        self.config = UnionConfig.from_env({**self.env, "WORKER_ID": runtime.worker_id})
         self.client = (client_factory or FlyteUnionClient)(self.config)
         self.now_fn = now_fn
         self._state_lock = threading.RLock()

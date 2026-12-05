@@ -472,7 +472,7 @@ class FlyteUnionClient:
         pod_template = flyte.PodTemplate.from_spec(
             pod,
             primary_container_name="primary",
-            labels={"opeva-job-id": job_id, "opeva-worker": "union-inesctec"},
+            labels={"opeva-job-id": job_id, "opeva-worker": self.config.worker_id},
         )
         task = ContainerTask(
             name=f"opeva-union-{job_id.replace('-', '')[:20]}",
@@ -508,7 +508,7 @@ class FlyteUnionClient:
                 name=run_name,
                 version=run_name,
                 copy_style="none",
-                labels={"opeva-job-id": str(job["job_id"]), "opeva-worker": "union-inesctec"},
+                labels={"opeva-job-id": str(job["job_id"]), "opeva-worker": self.config.worker_id},
             ).run(task)
         except Exception as exc:
             # Submission may have reached Union even if the response was lost.

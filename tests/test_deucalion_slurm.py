@@ -56,7 +56,7 @@ def test_query_state_falls_back_to_step_when_root_missing():
 
 def test_query_state_pending_includes_queue_details():
     ssh = FakeSSH(
-        squeue_out="PENDING|normal|Priority|2026-03-31T00:50:00|N/A|0:00|2:00:00|8800|tiago|1|16\n",
+        squeue_out="PENDING|normal|Priority|2026-03-31T00:50:00|N/A|0:00|2:00:00|8800|demo-user|1|16\n",
         pending_out="9999\n12345\n7777\n",
         sacct_out="",
     )
@@ -69,7 +69,7 @@ def test_query_state_pending_includes_queue_details():
     assert state.elapsed == "0:00"
     assert state.time_left == "2:00:00"
     assert state.priority == 8800
-    assert state.user == "tiago"
+    assert state.user == "demo-user"
     assert state.nodes == 1
     assert state.cpus == 16
     assert state.queue_position == 2
@@ -79,7 +79,7 @@ def test_query_state_pending_includes_queue_details():
 
 def test_query_state_pending_survives_queue_position_timeout():
     ssh = FakeSSH(
-        squeue_out="PENDING|normal-a100-80|Priority|2026-07-06T05:37:00|N/A|0:00|4:00:00|8800|tiago|1|16\n",
+        squeue_out="PENDING|normal-a100-80|Priority|2026-07-06T05:37:00|N/A|0:00|4:00:00|8800|demo-user|1|16\n",
         pending_error=SSHCommandError("SSH command timed out after 10s"),
         sacct_out="",
     )
