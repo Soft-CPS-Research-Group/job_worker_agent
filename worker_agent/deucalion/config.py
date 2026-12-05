@@ -285,7 +285,7 @@ def resolve_deucalion_job_config(
         mem_gb=_parse_int(
             "deucalion_options.mem_gb",
             _pick(source, "mem_gb"),
-            _parse_int("DEUCALION_SLURM_MEM_GB", env.get("DEUCALION_SLURM_MEM_GB"), 8),
+            _parse_int("DEUCALION_SLURM_MEM_GB", env.get("DEUCALION_SLURM_MEM_GB"), 16),
         ),
         gpus=max(0, gpus),
         modules=_as_list(_pick(source, "modules")) or _as_list(env.get("DEUCALION_MODULES")),

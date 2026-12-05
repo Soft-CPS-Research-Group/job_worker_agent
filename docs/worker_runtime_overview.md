@@ -243,7 +243,7 @@ Deucalion-only variables:
 | `DEUCALION_SLURM_PARTITION_CPU/GPU` | Default partitions (`normal-x86` / `normal-a100-80`). |
 | `DEUCALION_SLURM_TIME` | Default time limit, e.g. `04:00:00`. |
 | `DEUCALION_SLURM_CPUS_PER_TASK` | Default CPU cores per task. |
-| `DEUCALION_SLURM_MEM_GB` | Default memory in GB. |
+| `DEUCALION_SLURM_MEM_GB` | Default memory in GB (default `16`). |
 | `DEUCALION_SLURM_GPUS` | Default GPU count (`0` means CPU job). |
 
 Per-job overrides in YAML (`execution.deucalion`) support:
