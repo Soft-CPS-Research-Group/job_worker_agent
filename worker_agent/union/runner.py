@@ -463,30 +463,11 @@ def run_job() -> int:
     return 0 if exit_code == 0 else max(1, min(255, abs(exit_code)))
 
 
-def sign_artifact(output: Path = Path("/var/outputs/artifact")) -> int:
-    store = S3Store()
-    result_uri = _required("OPEVA_RESULT_URI")
-    artifact_ttl = min(604800, _positive_int("OPEVA_ARTIFACT_URL_TTL_SECONDS", 3600))
-    try:
-        signing_started = time.time()
-        artifact = _retry_store_operation(
-            "result metadata lookup",
-            lambda: store.artifact(result_uri, artifact_ttl),
-        )
-        artifact["expires_at"] = signing_started + artifact_ttl
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(json.dumps(artifact), encoding="utf-8")
-        return 0
-    except Exception as exc:
-        print(f"[union-runner] Unable to sign artifact: {exc}", file=sys.stderr, flush=True)
-        return 1
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run the OPEVA helper inside a Union task pod")
-    parser.add_argument("mode", choices=("run", "sign"))
-    args = parser.parse_args()
-    raise SystemExit(run_job() if args.mode == "run" else sign_artifact())
+    parser.add_argument("mode", choices=("run",))
+    parser.parse_args()
+    raise SystemExit(run_job())
 
 
 if __name__ == "__main__":  # pragma: no cover

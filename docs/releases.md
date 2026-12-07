@@ -12,6 +12,10 @@ Default release owner: [@calofonseca](https://github.com/calofonseca).
 | Minor | New compatible executor capability or worker contract. | `0.4.x -> 0.5.0` |
 | Major | Breaking CLI, API or executor contract change. | `0.x -> 1.0.0` |
 
+## 0.8.7
+
+The Union recovery signer runs as a native Flyte Python task. Its named output contains the download metadata for the stored archive. The worker reuses the same signer while Union is scheduling it, then verifies and installs the archive for the original attempt.
+
 ## 0.8.6
 
 The worker keeps monitoring active attempts when a dispatch request returns an HTTP error. The Union artifact signer publishes expiring URLs as a Flyte task output, and recovery reuses the same signer while Union is scheduling it. Deploy matching bridge and runner images.

@@ -320,8 +320,8 @@ def test_union_artifact_signer_resumes_pending_run_and_reads_typed_output(monkey
 
     submissions = []
 
-    def submit(uri, job_id, name):
-        assert (uri, job_id) == (result_uri, "job-1")
+    def submit(uri, name):
+        assert uri == result_uri
         submissions.append(name)
         RunType.states[name] = SimpleNamespace(phase="ActionPhase.WAITING_FOR_RESOURCES")
 
@@ -350,21 +350,45 @@ def test_union_artifact_signer_resumes_pending_run_and_reads_typed_output(monkey
     assert len(submissions) == 2 and submissions[0] != submissions[1]
 
 
-def test_artifact_signer_writes_output_without_logging_credentials(monkeypatch, tmp_path, capsys):
-    from worker_agent.union import runner
-
+def test_native_signer_returns_named_output_without_logging_credentials(monkeypatch, capsys):
     result_uri = "s3://bucket/result.tar.gz"
-    monkeypatch.setenv("OPEVA_RESULT_URI", result_uri)
-    monkeypatch.setattr(runner, "S3Store", lambda: SimpleNamespace(artifact=lambda uri, ttl: {
+    class Environment:
+        def __init__(self, _name, **_kwargs):
+            pass
+
+        def task(self, **_kwargs):
+            return lambda fn: fn
+
+    calls = []
+    def with_runcontext(**context):
+        def run(task, **inputs):
+            calls.append((context, task, inputs))
+        return SimpleNamespace(run=run)
+
+    monkeypatch.setitem(sys.modules, "flyte", SimpleNamespace(
+        Image=SimpleNamespace(from_base=lambda value: value),
+        TaskEnvironment=Environment, Resources=lambda **_kwargs: None,
+        with_runcontext=with_runcontext,
+    ))
+    from worker_agent.union import signer
+    monkeypatch.setattr(signer, "S3Store", lambda: SimpleNamespace(artifact=lambda uri, ttl: {
         "uri": uri, "get_url": "https://objects.invalid/signed-get",
         "delete_url": "https://objects.invalid/signed-delete",
     }))
-    output = tmp_path / "outputs" / "artifact"
-
-    assert runner.sign_artifact(output) == 0
-    assert json.loads(output.read_text())["uri"] == result_uri
-    assert json.loads(output.read_text())["expires_at"] > time.time()
+    result = json.loads(signer.sign_result(result_uri, 60).artifact)
+    assert result["uri"] == result_uri
+    assert result["expires_at"] > time.time()
     assert "signed-" not in capsys.readouterr().out
+
+    monkeypatch.setattr("worker_agent.union.client._install_device_auth_hooks", lambda _client: None)
+    client = FlyteUnionClient(UnionConfig.from_env({"UNION_AUTH_MODE": "device_flow"}))
+    client._submit_artifact_signer(result_uri, "signer-test")
+    [(context, task, inputs)] = calls
+    assert task is signer.sign_result
+    assert context["name"] == context["version"] == "signer-test"
+    assert context["copy_style"] == "none"
+    assert context["env_vars"]["UNION_RUNNER_IMAGE"] == client.config.runner_image
+    assert inputs == {"uri": result_uri, "ttl": client.config.artifact_url_ttl_seconds}
 
 
 def test_input_collection_only_includes_resolved_config_job_info_and_referenced_dataset(tmp_path: Path) -> None:

@@ -644,7 +644,7 @@ class FlyteUnionClient:
 
         # A queued signer can outlive a worker restart or a recovery retry.
         # Reuse it until it completes, and only rotate after failure or expiry.
-        identity = f"artifact-output-v1:{job_id}:{result_uri}"
+        identity = f"artifact-native-v2:{job_id}:{result_uri}"
         for generation in itertools.count():
             run_name = artifact_signer_run_name(identity, nonce=generation)
             try:
@@ -652,7 +652,7 @@ class FlyteUnionClient:
             except (ActionNotFoundError, ConnectError) as exc:
                 if isinstance(exc, ConnectError) and exc.code != Code.NOT_FOUND:
                     raise
-                self._submit_artifact_signer(result_uri, job_id, run_name)
+                self._submit_artifact_signer(result_uri, run_name)
                 raise RuntimeError(f"Union artifact signer {run_name} is waiting for its output")
             phase = str(run.phase).rsplit(".", 1)[-1].upper()
             if phase == "SUCCEEDED":
@@ -671,36 +671,16 @@ class FlyteUnionClient:
             elif phase not in {"FAILED", "ABORTED", "TIMED_OUT"}:
                 raise RuntimeError(f"Union artifact signer {run_name} is {phase.lower()}")
 
-    def _submit_artifact_signer(self, result_uri: str, job_id: str, run_name: str) -> None:
+    def _submit_artifact_signer(self, result_uri: str, run_name: str) -> None:
         import flyte
-        from flyte.extras import ContainerTask
-        from kubernetes.client import V1Container, V1EnvVar, V1PodSpec
+        from .signer import sign_result
 
         env = {
-            "OPEVA_RESULT_URI": result_uri,
-            "OPEVA_ARTIFACT_URL_TTL_SECONDS": str(self.config.artifact_url_ttl_seconds),
             "OPEVA_OBJECT_STORE_CA_B64": self._ca_b64(),
+            "UNION_RUNNER_IMAGE": self.config.runner_image,
         }
-        pod = V1PodSpec(
-            restart_policy="Never",
-            containers=[
-                V1Container(
-                    name="primary",
-                    image=self.config.runner_image,
-                    image_pull_policy="Always",
-                    env=[V1EnvVar(name=key, value=value) for key, value in env.items()],
-                )
-            ],
+        flyte.with_runcontext(
+            name=run_name, version=run_name, copy_style="none", env_vars=env,
+        ).run(
+            sign_result, uri=result_uri, ttl=self.config.artifact_url_ttl_seconds,
         )
-        task = ContainerTask(
-            name=f"opeva-sign-{job_id.replace('-', '')[:20]}",
-            image=self.config.runner_image,
-            command=["python", "-m", "worker_agent.union.runner", "sign"],
-            output_data_dir="/var/outputs",
-            outputs={"artifact": str},
-            resources=flyte.Resources(cpu="1", memory="1Gi"),
-            timeout=timedelta(minutes=10),
-            pod_template=flyte.PodTemplate.from_spec(pod, primary_container_name="primary"),
-        )
-        flyte.TaskEnvironment.from_task(f"opeva-sign-{job_id.replace('-', '')[:20]}", task)
-        flyte.with_runcontext(name=run_name, version=run_name, copy_style="none").run(task)
