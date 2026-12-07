@@ -78,7 +78,6 @@ def test_union_config_reads_headless_defaults(tmp_path: Path) -> None:
     assert config.max_concurrent_recoveries == 1
     assert config.recovery_min_free_gib == 20
     assert config.recovery_unknown_size_multiplier == 4
-    assert config.signer_log_grace_seconds == 30
     assert config.control_plane_ca_file is None
     assert config.read_api_key() == "secret-key"
 
@@ -290,61 +289,82 @@ def test_union_event_round_trip_ignores_invalid_lines() -> None:
     assert parse_event("OPEVA_EVENT_V1=not-json") is None
 
 
-def test_union_artifact_signer_reads_event_while_run_is_active(monkeypatch, tmp_path: Path) -> None:
+def test_union_artifact_signer_resumes_pending_run_and_reads_typed_output(monkeypatch) -> None:
     monkeypatch.setattr("worker_agent.union.client._install_device_auth_hooks", lambda _client: None)
     client = FlyteUnionClient(UnionConfig.from_env({"UNION_AUTH_MODE": "device_flow"}))
     client._initialized = True
+    result_uri = "s3://bucket/result.tar.gz"
     artifact = {
-        "uri": "s3://bucket/result.tar.gz",
+        "uri": result_uri,
         "size": 42,
         "sha256": "a" * 64,
         "get_url": "https://objects.invalid/get",
         "delete_url": "https://objects.invalid/delete",
+        "expires_at": time.time() + 300,
     }
 
-    class ActiveRun:
-        name = "signer-run"
-        phase = "ActionPhase.RUNNING"
-
-        def get_logs(self, **_kwargs):
-            yield encode_event("artifact", 1, {"artifact": artifact})
-
-    active_run = ActiveRun()
+    class ConnectError(Exception):
+        def __init__(self, code):
+            self.code = code
 
     class RunType:
+        states = {}
+        reads = []
+
         @classmethod
-        def get(cls, name: str):
-            assert name == "signer-run"
-            return active_run
+        def get(cls, name):
+            cls.reads.append(name)
+            if name not in cls.states:
+                raise ConnectError("not_found")
+            return cls.states[name]
 
-    class RunContext:
-        def run(self, _task):
-            return active_run
+    submissions = []
 
-    class Value:
-        def __init__(self, **kwargs):
-            self.values = kwargs
+    def submit(uri, job_id, name):
+        assert (uri, job_id) == (result_uri, "job-1")
+        submissions.append(name)
+        RunType.states[name] = SimpleNamespace(phase="ActionPhase.WAITING_FOR_RESOURCES")
 
-    fake_flyte = SimpleNamespace(
-        Resources=Value,
-        PodTemplate=SimpleNamespace(from_spec=lambda *_args, **_kwargs: object()),
-        TaskEnvironment=SimpleNamespace(from_task=lambda *_args, **_kwargs: None),
-        with_runcontext=lambda **_kwargs: RunContext(),
-    )
-    monkeypatch.setitem(sys.modules, "flyte", fake_flyte)
-    monkeypatch.setitem(sys.modules, "flyte.extras", SimpleNamespace(ContainerTask=Value))
+    monkeypatch.setitem(sys.modules, "connectrpc.code", SimpleNamespace(Code=SimpleNamespace(NOT_FOUND="not_found")))
+    monkeypatch.setitem(sys.modules, "connectrpc.errors", SimpleNamespace(ConnectError=ConnectError))
+    monkeypatch.setitem(sys.modules, "flyte.errors", SimpleNamespace(ActionNotFoundError=type("ActionNotFoundError", (Exception,), {})))
     monkeypatch.setitem(sys.modules, "flyte.remote", SimpleNamespace(Run=RunType))
-    monkeypatch.setitem(
-        sys.modules,
-        "kubernetes.client",
-        SimpleNamespace(V1Container=Value, V1EnvVar=Value, V1PodSpec=Value),
-    )
-    monkeypatch.setattr(
-        "worker_agent.union.client.artifact_signer_run_name",
-        lambda _job_id: "signer-run",
-    )
+    monkeypatch.setattr(client, "_submit_artifact_signer", submit)
 
-    assert client.refresh_artifact("s3://bucket/result.tar.gz", "job-1") == artifact
+    with pytest.raises(RuntimeError, match="waiting for its output"):
+        client.refresh_artifact(result_uri, "job-1")
+    with pytest.raises(RuntimeError, match="waiting_for_resources"):
+        client.refresh_artifact(result_uri, "job-1")
+    assert len(submissions) == 1
+    assert RunType.reads == submissions * 2
+
+    def typed_outputs(types):
+        assert types == {"artifact": str}
+        return {"artifact": json.dumps(artifact)}
+
+    RunType.states[submissions[0]] = SimpleNamespace(phase="ActionPhase.SUCCEEDED", typed_outputs=typed_outputs)
+    assert client.refresh_artifact(result_uri, "job-1") == artifact
+    artifact["expires_at"] = 0
+    with pytest.raises(RuntimeError, match="waiting for its output"):
+        client.refresh_artifact(result_uri, "job-1")
+    assert len(submissions) == 2 and submissions[0] != submissions[1]
+
+
+def test_artifact_signer_writes_output_without_logging_credentials(monkeypatch, tmp_path, capsys):
+    from worker_agent.union import runner
+
+    result_uri = "s3://bucket/result.tar.gz"
+    monkeypatch.setenv("OPEVA_RESULT_URI", result_uri)
+    monkeypatch.setattr(runner, "S3Store", lambda: SimpleNamespace(artifact=lambda uri, ttl: {
+        "uri": uri, "get_url": "https://objects.invalid/signed-get",
+        "delete_url": "https://objects.invalid/signed-delete",
+    }))
+    output = tmp_path / "outputs" / "artifact"
+
+    assert runner.sign_artifact(output) == 0
+    assert json.loads(output.read_text())["uri"] == result_uri
+    assert json.loads(output.read_text())["expires_at"] > time.time()
+    assert "signed-" not in capsys.readouterr().out
 
 
 def test_input_collection_only_includes_resolved_config_job_info_and_referenced_dataset(tmp_path: Path) -> None:

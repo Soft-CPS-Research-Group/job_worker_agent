@@ -463,25 +463,22 @@ def run_job() -> int:
     return 0 if exit_code == 0 else max(1, min(255, abs(exit_code)))
 
 
-def sign_artifact() -> int:
-    emitter = EventEmitter()
+def sign_artifact(output: Path = Path("/var/outputs/artifact")) -> int:
     store = S3Store()
     result_uri = _required("OPEVA_RESULT_URI")
     artifact_ttl = min(604800, _positive_int("OPEVA_ARTIFACT_URL_TTL_SECONDS", 3600))
-    log_grace = min(120, _positive_int("OPEVA_SIGNER_LOG_GRACE_SECONDS", 30))
     try:
+        signing_started = time.time()
         artifact = _retry_store_operation(
             "result metadata lookup",
             lambda: store.artifact(result_uri, artifact_ttl),
         )
-        emitter.emit("artifact", artifact=artifact)
-        emitter.emit("terminal", status="finished", exit_code=0)
-        time.sleep(log_grace)
+        artifact["expires_at"] = signing_started + artifact_ttl
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(json.dumps(artifact), encoding="utf-8")
         return 0
     except Exception as exc:
         print(f"[union-runner] Unable to sign artifact: {exc}", file=sys.stderr, flush=True)
-        emitter.emit("terminal", status="failed", exit_code=1)
-        time.sleep(log_grace)
         return 1
 
 

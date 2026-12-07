@@ -79,6 +79,18 @@ class DummySession:
         return DummyResponse(200, {"status": "running"})
 
 
+def test_worker_keeps_polling_after_dispatch_http_error(tmp_path):
+    session = DummySession()
+    session.next_job_responses.extend([DummyResponse(500), DummyResponse(204)])
+    agent = WorkerAgent("http://unused", "union", str(tmp_path), "test",
+                        session=session, docker_client_factory=lambda: None)
+
+    assert agent.poll_once() is False
+    assert agent.poll_once() is False
+    assert len([call for call in session.calls if call["url"].endswith("/next-job")]) == 2
+    assert not agent._stop_event.is_set()
+
+
 class DummyContainer:
     def __init__(self, exit_code=0, logs=None):
         self.id = "cid-123"

@@ -577,15 +577,15 @@ class WorkerAgent:
                     json=request_payload,
                     timeout=30,
                 )
+            response.raise_for_status()
             self._last_request_failure = None
-        except requests.RequestException as exc:  # pragma: no cover
+        except requests.RequestException as exc:
             self._handle_request_exception("next-job", exc, warning=True)
             return None
 
         if response.status_code == 204:
             _LOGGER.info("No job available (204)")
             return None
-        response.raise_for_status()
         return response.json()
 
     def _update_active_job_from_status(self, job_id: str, status: str, extra: dict[str, object]) -> None:

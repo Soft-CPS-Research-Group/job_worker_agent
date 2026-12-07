@@ -4,6 +4,8 @@ import base64
 from dataclasses import dataclass
 from datetime import timedelta
 import hashlib
+import itertools
+import json
 import logging
 from pathlib import Path
 import re
@@ -17,7 +19,6 @@ import requests
 
 from .auth import DEVICE_REFRESH_ACTIVE, SharedDeviceCredentials
 from .config import UnionConfig
-from .events import parse_event
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -636,15 +637,48 @@ class FlyteUnionClient:
 
     def refresh_artifact(self, result_uri: str, job_id: str) -> dict[str, Any]:
         self.initialize()
+        from connectrpc.code import Code
+        from connectrpc.errors import ConnectError
+        from flyte.errors import ActionNotFoundError
+        from flyte.remote import Run
+
+        # A queued signer can outlive a worker restart or a recovery retry.
+        # Reuse it until it completes, and only rotate after failure or expiry.
+        identity = f"artifact-output-v1:{job_id}:{result_uri}"
+        for generation in itertools.count():
+            run_name = artifact_signer_run_name(identity, nonce=generation)
+            try:
+                run = Run.get(name=run_name)
+            except (ActionNotFoundError, ConnectError) as exc:
+                if isinstance(exc, ConnectError) and exc.code != Code.NOT_FOUND:
+                    raise
+                self._submit_artifact_signer(result_uri, job_id, run_name)
+                raise RuntimeError(f"Union artifact signer {run_name} is waiting for its output")
+            phase = str(run.phase).rsplit(".", 1)[-1].upper()
+            if phase == "SUCCEEDED":
+                output = run.typed_outputs({"artifact": str}).get("artifact")
+                if not isinstance(output, str):
+                    raise RuntimeError(f"Union artifact signer {run_name} has no result output yet")
+                artifact = json.loads(output)
+                if (
+                    not isinstance(artifact, dict) or artifact.get("uri") != result_uri
+                    or not artifact.get("get_url") or not artifact.get("delete_url")
+                    or not isinstance(artifact.get("expires_at"), (int, float))
+                ):
+                    raise ValueError(f"Union artifact signer {run_name} returned invalid metadata")
+                if artifact["expires_at"] > time.time():
+                    return artifact
+            elif phase not in {"FAILED", "ABORTED", "TIMED_OUT"}:
+                raise RuntimeError(f"Union artifact signer {run_name} is {phase.lower()}")
+
+    def _submit_artifact_signer(self, result_uri: str, job_id: str, run_name: str) -> None:
         import flyte
         from flyte.extras import ContainerTask
-        from flyte.remote import Run
         from kubernetes.client import V1Container, V1EnvVar, V1PodSpec
 
         env = {
             "OPEVA_RESULT_URI": result_uri,
             "OPEVA_ARTIFACT_URL_TTL_SECONDS": str(self.config.artifact_url_ttl_seconds),
-            "OPEVA_SIGNER_LOG_GRACE_SECONDS": str(self.config.signer_log_grace_seconds),
             "OPEVA_OBJECT_STORE_CA_B64": self._ca_b64(),
         }
         pod = V1PodSpec(
@@ -662,32 +696,11 @@ class FlyteUnionClient:
             name=f"opeva-sign-{job_id.replace('-', '')[:20]}",
             image=self.config.runner_image,
             command=["python", "-m", "worker_agent.union.runner", "sign"],
+            output_data_dir="/var/outputs",
+            outputs={"artifact": str},
             resources=flyte.Resources(cpu="1", memory="1Gi"),
             timeout=timedelta(minutes=10),
             pod_template=flyte.PodTemplate.from_spec(pod, primary_container_name="primary"),
         )
         flyte.TaskEnvironment.from_task(f"opeva-sign-{job_id.replace('-', '')[:20]}", task)
-        run_name = artifact_signer_run_name(job_id)
-        run = flyte.with_runcontext(name=run_name, version=run_name, copy_style="none").run(task)
-        last_error: Exception | None = None
-        terminal_polls = 0
-        for _ in range(300):
-            try:
-                current = Run.get(name=run_name)
-                for line in current.get_logs(filter_system=True, show_ts=False):
-                    event = parse_event(line)
-                    if event and event.get("kind") == "artifact" and isinstance(event.get("artifact"), dict):
-                        return dict(event["artifact"])
-            except Exception as exc:  # pragma: no cover - remote timing dependent
-                last_error = exc
-            try:
-                phase = str(Run.get(name=run_name).phase).rsplit(".", 1)[-1].upper()
-            except Exception as exc:  # pragma: no cover - remote timing dependent
-                last_error = exc
-                phase = ""
-            if phase in {"SUCCEEDED", "FAILED", "ABORTED", "TIMED_OUT"}:
-                terminal_polls += 1
-                if terminal_polls >= 3:
-                    break
-            time.sleep(2)
-        raise RuntimeError(f"Union signer task did not return artifact URLs: {last_error or run_name}")
+        flyte.with_runcontext(name=run_name, version=run_name, copy_style="none").run(task)
