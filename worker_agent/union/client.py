@@ -6,6 +6,7 @@ from datetime import timedelta
 import hashlib
 import logging
 from pathlib import Path
+import re
 import shlex
 import time
 import threading
@@ -14,6 +15,7 @@ from typing import Any, Iterator, Mapping
 
 import requests
 
+from .auth import DEVICE_REFRESH_ACTIVE, SharedDeviceCredentials
 from .config import UnionConfig
 from .events import parse_event
 
@@ -28,13 +30,49 @@ def _install_device_auth_hooks(client: "FlyteUnionClient") -> None:
     """Observe every SDK Device Flow, including refresh failures during active runs."""
     global _DEVICE_AUTH_HOOKS_INSTALLED
     from flyte.remote._client.auth._authenticators import device_code
+    from flyte.remote._client.auth._keyring import KeyringStore, strip_scheme
+    from flyte.remote._client.auth.errors import AuthenticationError, AuthenticationPending
 
     with _DEVICE_AUTH_HOOK_LOCK:
         _DEVICE_AUTH_OBSERVERS.add(client)
         if _DEVICE_AUTH_HOOKS_INSTALLED:
             return
         original_get_device_code = device_code.token_client.get_device_code
+        original_get_token = device_code.token_client.get_token
         original_poll_token_endpoint = device_code.token_client.poll_token_endpoint
+        refreshers: dict[tuple[str, bool], SharedDeviceCredentials] = {}
+
+        async def shared_refresh(authenticator: Any, creds_id: str | None = None) -> None:
+            key = (strip_scheme(authenticator._endpoint), authenticator._disable_keyring)
+            with _DEVICE_AUTH_HOOK_LOCK:
+                refresher = refreshers.get(key)
+                if refresher is None:
+                    refresher = refreshers[key] = SharedDeviceCredentials()
+            await refresher.refresh(authenticator, creds_id, KeyringStore.store)
+
+        async def retain_refresh_token(*args: Any, **kwargs: Any):
+            silent_refresh = (
+                DEVICE_REFRESH_ACTIVE.get()
+                and kwargs.get("grant_type") == device_code.token_client.GrantType.REFRESH_TOKEN
+            )
+            try:
+                access, refresh, expires = await original_get_token(*args, **kwargs)
+            except AuthenticationPending as exc:
+                if silent_refresh:
+                    raise ConnectionError("Union token renewal is temporarily unavailable") from exc
+                raise
+            except AuthenticationError as exc:
+                # Flyte 2.5.8 includes HTTP status in the message, without a
+                # structured status field. Retry transient provider failures.
+                transient = re.match(r"Status Code \((429|5\d{2})\)", str(exc))
+                if silent_refresh and transient:
+                    raise ConnectionError(f"Union token endpoint temporarily unavailable (HTTP {transient[1]})") from exc
+                raise
+            if silent_refresh and not refresh:
+                # When a successful refresh does not rotate the refresh token,
+                # keep it for the next renewal instead of dropping it in RAM.
+                refresh = kwargs.get("refresh_token")
+            return access, refresh, expires
 
         async def observed_get_device_code(*args: Any, **kwargs: Any):
             response = await original_get_device_code(*args, **kwargs)
@@ -54,7 +92,9 @@ def _install_device_auth_hooks(client: "FlyteUnionClient") -> None:
             return result
 
         device_code.token_client.get_device_code = observed_get_device_code
+        device_code.token_client.get_token = retain_refresh_token
         device_code.token_client.poll_token_endpoint = observed_poll_token_endpoint
+        device_code.DeviceCodeAuthenticator.refresh_credentials = shared_refresh
         _DEVICE_AUTH_HOOKS_INSTALLED = True
 
 
@@ -177,6 +217,15 @@ class FlyteUnionClient:
         with self._auth_lock:
             return dict(self._auth_state)
 
+    @staticmethod
+    def _has_live_challenge(state: Mapping[str, Any], now: float) -> bool:
+        return bool(
+            state.get("status") == "authentication_required"
+            and not state.get("error")
+            and state.get("verification_url_complete")
+            and state.get("expires_at", 0) > now
+        )
+
     def _set_auth_state(self, status: str, **extra: Any) -> None:
         with self._auth_lock:
             previous = dict(self._auth_state)
@@ -192,8 +241,14 @@ class FlyteUnionClient:
             return
         now = time.time()
         with self._auth_lock:
-            surfaces = dict(self._auth_state.get("verified_surfaces") or {})
+            previous = self._auth_state
+            surfaces = dict(previous.get("verified_surfaces") or {})
             surfaces[str(surface)] = now
+            if self._has_live_challenge(previous, now):
+                # An in-flight call may still finish with the earlier token.
+                # Keep the outstanding challenge visible until it completes.
+                self._auth_state = {**previous, "last_verified_at": now, "verified_surfaces": surfaces}
+                return
             self._auth_state = {
                 "status": "authenticated",
                 "updated_at": now,
@@ -204,17 +259,20 @@ class FlyteUnionClient:
     def invalidate_authentication(self, exc: Exception) -> None:
         if self.config.auth_mode != "device_flow":
             return
-        self._initialized = False
-        previous = self.auth_state()
-        self._set_auth_state(
-            "authentication_required",
-            error=str(exc),
-            **{
-                key: previous[key]
-                for key in ("verification_url", "verification_url_complete", "user_code", "expires_at")
-                if key in previous
-            },
-        )
+        with self._auth_lock:
+            previous = self._auth_state
+            if self._has_live_challenge(previous, time.time()):
+                return
+            self._initialized = False
+            self._set_auth_state(
+                "authentication_required",
+                error=str(exc),
+                **{
+                    key: previous[key]
+                    for key in ("verification_url", "verification_url_complete", "user_code", "expires_at")
+                    if key in previous
+                },
+            )
 
     @staticmethod
     def _is_authentication_error(exc: Exception) -> bool:
@@ -247,7 +305,9 @@ class FlyteUnionClient:
         )
 
     def _device_authorization_completed(self) -> None:
-        self._set_auth_state("authenticated")
+        with self._auth_lock:
+            self._initialized = True
+            self._set_auth_state("authenticated")
 
     def _device_authorization_failed(self, exc: Exception) -> None:
         previous = self.auth_state()
@@ -271,6 +331,10 @@ class FlyteUnionClient:
         if self.config.auth_mode != "device_flow":
             return False
         with self._auth_lock:
+            if self._has_live_challenge(self._auth_state, time.time()):
+                if request_id:
+                    self._auth_state = {**self._auth_state, "request_id": request_id}
+                return False
             if self._auth_thread and self._auth_thread.is_alive():
                 return False
             self._set_auth_state("checking", request_id=request_id)

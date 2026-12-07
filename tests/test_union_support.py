@@ -142,6 +142,18 @@ def test_device_auth_state_reopens_and_recovers_during_active_calls(monkeypatch)
     assert required["request_id"] == "request-1"
     assert required["verification_url_complete"].endswith("user_code=ABCD-EFGH")
 
+    client.mark_verified("pod_logs")
+    assert client.auth_state()["verification_url_complete"] == required["verification_url_complete"]
+    assert client.auth_state()["status"] == "authentication_required"
+
+    assert client.start_device_authentication("request-2") is False
+    assert client.auth_state()["request_id"] == "request-2"
+    assert client.auth_state()["verification_url_complete"] == required["verification_url_complete"]
+
+    client.invalidate_authentication(RuntimeError("Unauthenticated"))
+    assert client.auth_state()["verification_url_complete"] == required["verification_url_complete"]
+    assert "error" not in client.auth_state()
+
     client._device_authorization_completed()
     assert client.auth_state()["status"] == "authenticated"
 

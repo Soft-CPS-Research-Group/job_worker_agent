@@ -12,6 +12,10 @@ Default release owner: [@calofonseca](https://github.com/calofonseca).
 | Minor | New compatible executor capability or worker contract. | `0.4.x -> 0.5.0` |
 | Major | Breaking CLI, API or executor contract change. | `0.x -> 1.0.0` |
 
+## 0.8.5
+
+The Union worker now shares one Device Flow renewal across the SDK clients for the same endpoint. Failed attempts retain the saved session, and successful refreshes preserve the refresh token when the provider does not rotate it. Concurrent jobs observe the same sign-in challenge if the provider requires interactive authorisation. Replace the worker and runner together once the worker is idle.
+
 ## 0.8.4
 
 The Union runner follows the active Algorithms attempt for live progress and relays both the wrapper output and the attempt log. The Union worker tracks those log streams separately when it recovers the result archive. Deploy the matching Union worker and runner image.
