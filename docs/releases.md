@@ -12,6 +12,12 @@ Default release owner: [@calofonseca](https://github.com/calofonseca).
 | Minor | New compatible executor capability or worker contract. | `0.4.x -> 0.5.0` |
 | Major | Breaking CLI, API or executor contract change. | `0.x -> 1.0.0` |
 
+## 0.8.8
+
+The Union worker reports provisioning when Flyte returns a job to its scheduler. Each Union pod attempt has its own progress, log cursor and terminal events. The worker follows a replacement pod using the same Union run and Orchestrator attempt, and recovers results from the successful pod. Deploy matching bridge and runner images.
+
+The runner preserves the input archive and stop marker across scheduler retries. The bridge cleans them up after Flyte confirms the run is terminal.
+
 ## 0.8.7
 
 The Union recovery signer runs as a native Flyte Python task. Its named output contains the download metadata for the stored archive. The worker reuses the same signer while Union is scheduling it, then verifies and installs the archive for the original attempt.

@@ -97,10 +97,6 @@ class S3Store:
             ExtraArgs={"Metadata": metadata},
         )
 
-    def delete(self, uri: str) -> None:
-        bucket, key = self.split_uri(uri)
-        self.client.delete_object(Bucket=bucket, Key=key)
-
     def exists(self, uri: str) -> bool:
         bucket, key = self.split_uri(uri)
         try:
@@ -146,6 +142,14 @@ class S3Store:
         bucket, key = self.split_uri(uri)
         return self.client.generate_presigned_url(
             "put_object",
+            Params={"Bucket": bucket, "Key": key},
+            ExpiresIn=expires,
+        )
+
+    def presign_delete(self, uri: str, expires: int) -> str:
+        bucket, key = self.split_uri(uri)
+        return self.client.generate_presigned_url(
+            "delete_object",
             Params={"Bucket": bucket, "Key": key},
             ExpiresIn=expires,
         )
@@ -357,10 +361,8 @@ def run_job() -> int:
         emitter.emit("setup", phase="downloading_input")
         _retry_store_operation("input download", lambda: store.download(input_uri, input_archive))
         safe_extract(input_archive, data_root)
-        try:
-            _retry_store_operation("input cleanup", lambda: store.delete(input_uri), attempts=3)
-        except Exception as exc:
-            print(f"[union-runner] Input cleanup deferred: {exc}", file=sys.stderr, flush=True)
+        # Flyte can start another pod for this same run. Its input archive and
+        # cancel marker are shared across pods and owned by the bridge.
         input_archive.unlink(missing_ok=True)
 
         source_id = os.environ.get("OPEVA_SOURCE_ID")
@@ -396,14 +398,6 @@ def run_job() -> int:
             if not canceled and now >= next_cancel_probe and _cancel_object_exists(store, cancel_uri):
                 canceled = True
                 cancel_marker.touch()
-                try:
-                    store.delete(cancel_uri)
-                except Exception as exc:
-                    print(
-                        f"[union-runner] Cancellation marker cleanup deferred: {exc}",
-                        file=sys.stderr,
-                        flush=True,
-                    )
                 emitter.emit("setup", phase="cancel_requested")
             next_cancel_probe = now + 5
             if now >= deadline:
@@ -448,18 +442,15 @@ def run_job() -> int:
                 exit_code = 1
         result_archive.unlink(missing_ok=True)
         input_archive.unlink(missing_ok=True)
-        for temporary_uri in (input_uri, cancel_uri):
-            try:
-                store.delete(temporary_uri)
-            except Exception as exc:
-                print(
-                    f"[union-runner] Failed to clean temporary object {temporary_uri}: {exc}",
-                    file=sys.stderr,
-                    flush=True,
-                )
 
     terminal_status = "stopped" if canceled else ("finished" if exit_code == 0 else "failed")
-    emitter.emit("terminal", status=terminal_status, exit_code=exit_code)
+    cleanup_urls = {}
+    for kind, uri in (("input", input_uri), ("cancel", cancel_uri)):
+        try:
+            cleanup_urls[kind] = store.presign_delete(uri, artifact_ttl)
+        except Exception:
+            print(f"[union-runner] Unable to sign {kind} object cleanup", file=sys.stderr, flush=True)
+    emitter.emit("terminal", status=terminal_status, exit_code=exit_code, cleanup_urls=cleanup_urls)
     return 0 if exit_code == 0 else max(1, min(255, abs(exit_code)))
 
 

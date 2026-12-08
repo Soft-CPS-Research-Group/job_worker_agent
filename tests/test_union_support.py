@@ -13,6 +13,7 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
+from worker_agent.union import runner
 from worker_agent.executors.union_executor import UnionExecutor, _gpu_model_from_log
 from worker_agent.union.archive import (
     append_missing_algorithm_logs,
@@ -287,6 +288,7 @@ def test_union_event_round_trip_ignores_invalid_lines() -> None:
     assert parsed["sequence"] == 3
     assert parse_event("normal log line") is None
     assert parse_event("OPEVA_EVENT_V1=not-json") is None
+    assert parse_event(f"[algorithms:{'a' * 32}] {line}") is None
 
 
 def test_union_artifact_signer_resumes_pending_run_and_reads_typed_output(monkeypatch) -> None:
@@ -678,7 +680,7 @@ class FakeUnionClient:
             gpu_wait_started_at=700.0, gpu_running_at=975.0,
         )
 
-    def stream_logs(self, run_name: str):
+    def stream_logs(self, run_name: str, *, pod_attempt=None):
         yield encode_event("setup", 1, {"phase": "downloading_input", "cancel_put_url": "https://cancel"})
         yield encode_event("started", 2, {"started_at": 1000.0, "gpu_model": "NVIDIA H200"})
         yield "[algorithms] training line\n"
@@ -709,7 +711,7 @@ def test_union_progress_recovers_missing_started_event_and_final_replay_corrects
     runtime = FakeRuntime(tmp_path)
 
     class ReplayClient:
-        def stream_logs(self, _run_name: str):
+        def stream_logs(self, _run_name: str, *, pod_attempt=None):
             yield encode_event(
                 "started",
                 2,
@@ -768,7 +770,7 @@ def test_union_log_pump_reconnects_and_resumes_from_persisted_cursor(tmp_path: P
         def __init__(self, _config: UnionConfig) -> None:
             self.calls = 0
 
-        def stream_logs(self, _run_name: str):
+        def stream_logs(self, _run_name: str, *, pod_attempt=None):
             self.calls += 1
             yield encode_event("started", 1, {"started_at": 1000.0})
             if self.calls == 1:
@@ -796,7 +798,7 @@ def test_union_log_pump_reconnects_and_resumes_from_persisted_cursor(tmp_path: P
     }
     log_path = runtime._prepare_log_file(job_id)
 
-    thread, result, stop_event = executor._start_log_pump(state, log_path)
+    thread, result, stop_event = executor._start_log_pump(state, log_path, threading.Lock())
     progress_path = tmp_path / "jobs" / job_id / "progress" / "progress.json"
     deadline = time.monotonic() + 4
     while not progress_path.exists() and time.monotonic() < deadline:
@@ -822,7 +824,7 @@ def test_union_log_auth_error_does_not_invalidate_control_plane_session(tmp_path
             self.auth_starts = 0
             self.state = {"status": "authenticated"}
 
-        def stream_logs(self, _run_name: str):
+        def stream_logs(self, _run_name: str, *, pod_attempt=None):
             self.calls += 1
             raise RuntimeError(
                 "the server has asked for the client to provide credentials (pods/log)"
@@ -857,7 +859,7 @@ def test_union_log_auth_error_does_not_invalidate_control_plane_session(tmp_path
     }
     log_path = runtime._prepare_log_file(job_id)
 
-    thread, result, stop_event = executor._start_log_pump(state, log_path)
+    thread, result, stop_event = executor._start_log_pump(state, log_path, threading.Lock())
     deadline = time.monotonic() + 2
     while executor.client.calls < 1 and time.monotonic() < deadline:
         time.sleep(0.02)
@@ -906,6 +908,120 @@ def _make_result_archive(root: Path, job_id: str) -> Path:
     with tarfile.open(archive, "w:gz") as handle:
         handle.add(payload, arcname=f"jobs/{job_id}")
     return archive
+
+
+def test_union_follows_latest_pod_after_scheduler_retry(tmp_path: Path) -> None:
+    job_id = "union-retried-pod"
+    runtime = FakeRuntime(tmp_path)
+    archive = _make_result_archive(tmp_path, job_id)
+
+    class RetriedPodClient(FakeUnionClient):
+        snapshots = iter(
+            [
+                UnionRunSnapshot("run", "RUNNING", pod_attempt=1),
+                UnionRunSnapshot("run", "WAITING_FOR_RESOURCES", gpu_wait_started_at=900.0, pod_attempt=2),
+                UnionRunSnapshot("run", "SUCCEEDED", gpu_running_at=975.0, pod_attempt=2),
+            ]
+        )
+        first_pod_read = threading.Event()
+        log_attempts = []
+        deleted_urls = []
+
+        def get_run(self, run_name):
+            snapshot = next(self.snapshots)
+            if snapshot.pod_attempt == 2:
+                assert self.first_pod_read.wait(2)
+                assert self.deleted_urls == []
+            return snapshot
+
+        def stream_logs(self, run_name, *, pod_attempt=None):
+            self.log_attempts.append(pod_attempt)
+            if pod_attempt == 1:
+                yield encode_event("started", 1, {"started_at": 800.0, "gpu_model": "Previous GPU"})
+                yield encode_event("progress", 2, {"progress": {"progress_pct": 90}})
+                yield encode_event("terminal", 3, {
+                    "status": "failed", "exit_code": 1,
+                    "cleanup_urls": {"input": "https://objects.invalid/input-delete"},
+                })
+                self.first_pod_read.set()
+                return
+            yield from super().stream_logs(run_name, pod_attempt=pod_attempt)
+
+        def delete_artifact(self, delete_url):
+            self.deleted_urls.append(delete_url)
+            super().delete_artifact(delete_url)
+
+    executor = UnionExecutor(
+        runtime,
+        env={"FLYTE_API_KEY_FILE": str(tmp_path / "unused"), "UNION_POLL_INTERVAL_SECONDS": "1"},
+        client_factory=lambda config: RetriedPodClient(config, archive),
+    )
+    state = {"job_id": job_id, "run_name": "run"}
+    executor._monitor(state)
+
+    phases = [(status, extra["details"].get("union_phase")) for _, status, extra in runtime.statuses]
+    assert ("running", "RUNNING") in phases
+    assert ("setup", "WAITING_FOR_RESOURCES") in phases
+    assert ("finished", "SUCCEEDED") in phases
+    assert executor.client.log_attempts == [1, 2, 2]
+    assert executor.client.deleted_urls == ["https://objects.invalid/input-delete", "https://objects.invalid/delete"]
+    assert executor.client.submit_calls == 0
+    assert state["runner_exit_code"] == 0
+    assert state["started_at"] == 1000.0
+    assert state["gpu_model"] == "NVIDIA H200"
+    assert state["union_pod_attempt"] == 2
+    assert (tmp_path / "jobs" / job_id / "results" / "result.json").is_file()
+
+
+def test_union_runner_keeps_input_available_to_a_replacement_pod(tmp_path: Path, monkeypatch, capsys) -> None:
+    job_id = "same-job"
+    input_uri = "s3://bucket/job/input.tar.gz"
+    cancel_uri = "s3://bucket/job/cancel.request"
+    deleted = []
+    downloads = []
+
+    class Store:
+        def download(self, uri, path):
+            assert uri not in deleted
+            downloads.append(uri)
+            path.write_bytes(b"same-input")
+
+        def delete(self, uri):
+            deleted.append(uri)
+
+        def presign_put(self, uri, _ttl):
+            return f"https://objects.invalid/put/{Path(uri).name}"
+
+        def presign_delete(self, uri, _ttl):
+            return f"https://objects.invalid/delete/{Path(uri).name}"
+
+    monkeypatch.setattr(runner, "S3Store", Store)
+    monkeypatch.setattr(runner.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(runner, "safe_extract", lambda archive, _root: archive.read_bytes() == b"same-input")
+    for key, value in {
+        "OPEVA_JOB_ID": job_id,
+        "OPEVA_INPUT_URI": input_uri,
+        "OPEVA_RESULT_URI": "s3://bucket/job/result.tar.gz",
+        "OPEVA_CANCEL_URI": cancel_uri,
+    }.items():
+        monkeypatch.setenv(key, value)
+
+    for number, exit_code in ((1, 7), (2, 0)):
+        pod_root = tmp_path / f"pod-{number}"
+        markers = pod_root / ".opeva"
+        markers.mkdir(parents=True)
+        for marker in ("sidecar.ready", "algorithm.started", "algorithm.done"):
+            (markers / marker).touch()
+        (markers / "exit.code").write_text(str(exit_code), encoding="utf-8")
+        monkeypatch.setenv("OPEVA_DATA_ROOT", str(pod_root))
+        assert runner.run_job() == exit_code
+
+    assert downloads == [input_uri, input_uri]
+    assert deleted == []
+    events = [parse_event(line) for line in capsys.readouterr().out.splitlines()]
+    terminal = [event for event in events if event and event["kind"] == "terminal"]
+    assert [event["status"] for event in terminal] == ["failed", "finished"]
+    assert terminal[1]["cleanup_urls"]["input"] == "https://objects.invalid/delete/input.tar.gz"
 
 
 def test_union_executor_completes_fake_remote_run_and_installs_results(tmp_path: Path) -> None:
@@ -975,7 +1091,7 @@ def test_union_remote_success_does_not_override_algorithm_failure(tmp_path: Path
     runtime = FakeRuntime(tmp_path)
 
     class FailedRunnerClient(FakeUnionClient):
-        def stream_logs(self, run_name: str):
+        def stream_logs(self, run_name: str, *, pod_attempt=None):
             yield encode_event("started", 1, {"started_at": 1000.0})
             yield encode_event("artifact", 2, {"artifact": self.artifact})
             yield encode_event("terminal", 3, {"status": "failed", "exit_code": 1})
@@ -1171,7 +1287,7 @@ def test_union_executor_restart_during_running_recovers_without_duplicate_submis
             polled.set()
             return UnionRunSnapshot(name=run_name, phase="RUNNING", url="https://union/run")
 
-        def stream_logs(self, run_name: str):
+        def stream_logs(self, run_name: str, *, pod_attempt=None):
             yield encode_event("started", 1, {"started_at": 1000.0})
             yield encode_event(
                 "progress",
@@ -1427,7 +1543,7 @@ def test_union_executor_aborts_remote_run_if_backend_is_already_stopped(tmp_path
         def get_run(self, run_name: str) -> UnionRunSnapshot:
             return UnionRunSnapshot(name=run_name, phase="RUNNING", url="https://union/run")
 
-        def stream_logs(self, run_name: str):
+        def stream_logs(self, run_name: str, *, pod_attempt=None):
             return iter(())
 
         def refresh_artifact(self, result_uri: str, job_id: str) -> dict:
@@ -1476,7 +1592,7 @@ def test_union_executor_requested_stop_never_downloads_partial_artifact(tmp_path
         def get_run(self, run_name: str) -> UnionRunSnapshot:
             return UnionRunSnapshot(name=run_name, phase="ActionPhase.ABORTED", url="https://union/run")
 
-        def stream_logs(self, run_name: str):
+        def stream_logs(self, run_name: str, *, pod_attempt=None):
             return iter(())
 
         def download_artifact(self, get_url: str, destination: Path) -> None:

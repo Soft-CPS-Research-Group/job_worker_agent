@@ -37,6 +37,7 @@ from .base import BaseExecutor, StaleJobAttemptError, WorkerRuntime
 _LOGGER = logging.getLogger(__name__)
 _TERMINAL_BACKEND_STATUSES = {"finished", "failed", "stopped", "canceled"}
 _STOP_BACKEND_STATUSES = {"stop_requested", "stopped", "canceled"}
+_PROVISIONING_PHASES = {"QUEUED", "WAITING_FOR_RESOURCES", "INITIALIZING"}
 _GPU_MODEL_LOG_MARKER = "CUDA device selected:"
 _GPU_MODEL_LOG_SCAN_BYTES = 512 * 1024
 _AUTHENTICATION_ERROR_MARKERS = (
@@ -272,6 +273,11 @@ class UnionExecutor(BaseExecutor):
     def _active_status(self, state: dict[str, Any]) -> str:
         if state.get("compute_succeeded") and state.get("artifact_deleted") is not True:
             return "recovering"
+        phase = str(state.get("union_phase") or "").rsplit(".", 1)[-1].upper()
+        if phase in _PROVISIONING_PHASES:
+            return "setup"
+        if phase == "RUNNING":
+            return "running"
         return "running" if state.get("started_at") else "setup"
 
     def _active_details(self, state: dict[str, Any], *, stage: str, **extra: Any) -> dict[str, Any]:
@@ -282,6 +288,7 @@ class UnionExecutor(BaseExecutor):
             "union_run_id": state.get("run_name"),
             "union_run_url": state.get("run_url"),
             "union_phase": state.get("union_phase"),
+            "union_pod_attempt": state.get("union_pod_attempt"),
             "union_gpu_wait_started_at": state.get("union_gpu_wait_started_at"),
             "union_gpu_running_at": state.get("union_gpu_running_at"),
             "compute_succeeded": state.get("compute_succeeded") is True,
@@ -489,7 +496,7 @@ class UnionExecutor(BaseExecutor):
             job_payload = state.get("job_payload")
             if isinstance(job_payload, dict):
                 self.runtime._bind_job_attempt(job_payload)
-            if not state.get("gpu_model"):
+            if not state.get("gpu_model") and state.get("union_pod_attempt") is None:
                 state["gpu_model"] = _gpu_model_from_log(self.runtime._prepare_log_file(job_id))
                 if state["gpu_model"]:
                     self._save_state(state)
@@ -774,6 +781,7 @@ class UnionExecutor(BaseExecutor):
             "union_run_id": state.get("run_name"),
             "union_run_url": state.get("run_url"),
             "union_phase": state.get("union_phase"),
+            "union_pod_attempt": state.get("union_pod_attempt"),
             "union_gpu_wait_started_at": state.get("union_gpu_wait_started_at"),
             "union_gpu_running_at": state.get("union_gpu_running_at"),
             "terminal_status": status,
@@ -865,6 +873,8 @@ class UnionExecutor(BaseExecutor):
             state["gpu_model"] = gpu_model
         if str(state.get("requested_terminal_status") or "") in {"stopped", "canceled"}:
             return
+        if self._active_status(state) != "running":
+            return
         delivered = self.runtime._post_status(
             job_id,
             "running",
@@ -937,13 +947,19 @@ class UnionExecutor(BaseExecutor):
         elif kind == "terminal":
             state["runner_terminal_status"] = str(event.get("status") or "failed")
             state["runner_exit_code"] = event.get("exit_code")
+            cleanup_urls = event.get("cleanup_urls")
+            if isinstance(cleanup_urls, dict):
+                state["input_cleanup_urls"] = {
+                    key: url for key in ("input", "cancel")
+                    if isinstance(url := cleanup_urls.get(key), str) and url
+                }
         self._save_state(state)
 
     def _replay_final_events(self, state: dict[str, Any], log_path: Path) -> None:
         last_error: Exception | None = None
         for attempt in range(3):
             try:
-                for line in self.client.stream_logs(str(state["run_name"])):
+                for line in self.client.stream_logs(str(state["run_name"]), pod_attempt=state.get("union_pod_attempt")):
                     value = str(line)
                     if parse_event(value) is not None:
                         self._handle_log_line(state, log_path, value)
@@ -963,9 +979,11 @@ class UnionExecutor(BaseExecutor):
         self,
         state: dict[str, Any],
         log_path: Path,
+        log_lock: threading.Lock,
     ) -> tuple[threading.Thread, dict[str, Any], threading.Event]:
         result: dict[str, Any] = {"error": None, "reconnects": 0}
         stop_event = threading.Event()
+        pod_attempt = state.get("union_pod_attempt")
 
         def _pump() -> None:
             delay = max(1, int(self.config.poll_interval_seconds))
@@ -975,13 +993,14 @@ class UnionExecutor(BaseExecutor):
                 received_new_line = False
                 result["error"] = None
                 try:
-                    for index, line in enumerate(self.client.stream_logs(str(state["run_name"]))):
-                        if self._closing.is_set() or stop_event.is_set():
-                            return
-                        if index < skip_lines:
-                            continue
-                        received_new_line = True
-                        self._handle_log_line(state, log_path, str(line))
+                    for index, line in enumerate(self.client.stream_logs(str(state["run_name"]), pod_attempt=pod_attempt)):
+                        with log_lock:
+                            if self._closing.is_set() or stop_event.is_set():
+                                return
+                            if index < skip_lines:
+                                continue
+                            received_new_line = True
+                            self._handle_log_line(state, log_path, str(line))
                 except Exception as exc:  # remote logs are best effort; artifacts remain authoritative
                     result["error"] = exc
                     _LOGGER.warning(
@@ -1007,86 +1026,126 @@ class UnionExecutor(BaseExecutor):
         thread.start()
         return thread, result, stop_event
 
+    def _use_pod_attempt(self, state: dict[str, Any], pod_attempt: int, log_path: Path) -> None:
+        previous = state.get("union_pod_attempt")
+        # Older bridge versions recorded a cursor for whichever pod happened to
+        # be visible. Only a run still on its first pod can safely reuse it.
+        if previous is not None or pod_attempt > 1:
+            for key in (
+                "started_at", "started_at_source", "gpu_model", "runner_phase",
+                "cancel_put_url", "runner_terminal_status", "runner_exit_code",
+                "verified_source_sha256", "artifact",
+            ):
+                state.pop(key, None)
+            for key in ("last_event_sequence", "log_line_count", "algorithm_lines_relayed"):
+                state[key] = 0
+            state.pop("attempt_log_lines", None)
+            job_id = str(state["job_id"])
+            (self._job_dir(job_id) / "progress" / "progress.json").unlink(missing_ok=True)
+            self._append_log(log_path, f"[union-worker] Following Union pod attempt {pod_attempt}")
+        state["union_pod_attempt"] = pod_attempt
+        self._save_state(state)
+
     def _monitor(self, state: dict[str, Any]) -> None:
         job_id = str(state["job_id"])
         log_path = self.runtime._prepare_log_file(job_id)
         run_name = str(state["run_name"])
-        log_thread, log_result, log_stop = self._start_log_pump(state, log_path)
+        log_pump = None
+        log_lock = threading.Lock()
         last_status_update = 0.0
+        last_phase = None
         persisted_cancel_at = state.get("cancel_requested_at")
         cancel_requested_at = (
             float(persisted_cancel_at) if isinstance(persisted_cancel_at, (int, float)) else None
         )
         remote: UnionRunSnapshot | None = None
 
-        while not self._closing.is_set():
-            remote = self._retry_control_plane(
-                state,
-                "polling_run",
-                lambda: self.client.get_run(run_name),
-            )
-            state["union_phase"] = remote.phase
-            state["run_url"] = remote.url
-            state["union_gpu_wait_started_at"] = remote.gpu_wait_started_at
-            state["union_gpu_running_at"] = remote.gpu_running_at
-            now = self.now_fn()
-            backend_status = self.runtime._fetch_status(job_id)
-            if backend_status in _STOP_BACKEND_STATUSES:
-                requested_terminal_status = "canceled" if backend_status == "canceled" else "stopped"
-                state["requested_terminal_status"] = requested_terminal_status
-                if cancel_requested_at is None:
-                    cancel_requested_at = now
-                    state["cancel_requested_at"] = cancel_requested_at
-                    self._save_state(state)
-                    put_url = str(state.get("cancel_put_url") or "")
-                    if put_url and backend_status == "stop_requested":
-                        try:
-                            self.client.request_graceful_cancel(put_url)
-                            state["cancel_signal_sent"] = True
-                            self._save_state(state)
-                            self._append_log(log_path, "[union-worker] Graceful cancellation requested")
-                        except Exception as exc:
-                            _LOGGER.warning("Graceful Union cancellation failed: %s", exc)
-                    else:
+        try:
+            while not self._closing.is_set():
+                remote = self._retry_control_plane(
+                    state,
+                    "polling_run",
+                    lambda: self.client.get_run(run_name),
+                )
+                change_pod = remote.pod_attempt is not None and remote.pod_attempt != state.get("union_pod_attempt")
+                if change_pod and log_pump:
+                    log_pump[2].set()
+                    log_pump = None
+                with log_lock:
+                    state["union_phase"] = remote.phase
+                    state["run_url"] = remote.url
+                    state["union_gpu_wait_started_at"] = remote.gpu_wait_started_at
+                    state["union_gpu_running_at"] = remote.gpu_running_at
+                    if change_pod:
+                        self._use_pod_attempt(state, remote.pod_attempt, log_path)
+                if log_pump is None and remote.normalized_phase not in _PROVISIONING_PHASES:
+                    log_pump = self._start_log_pump(state, log_path, log_lock)
+                now = self.now_fn()
+                backend_status = self.runtime._fetch_status(job_id)
+                if backend_status in _STOP_BACKEND_STATUSES:
+                    requested_terminal_status = "canceled" if backend_status == "canceled" else "stopped"
+                    state["requested_terminal_status"] = requested_terminal_status
+                    if cancel_requested_at is None:
+                        cancel_requested_at = now
+                        state["cancel_requested_at"] = cancel_requested_at
+                        self._save_state(state)
+                        put_url = str(state.get("cancel_put_url") or "")
+                        if put_url and backend_status == "stop_requested":
+                            try:
+                                self.client.request_graceful_cancel(put_url)
+                                state["cancel_signal_sent"] = True
+                                self._save_state(state)
+                                self._append_log(log_path, "[union-worker] Graceful cancellation requested")
+                            except Exception as exc:
+                                _LOGGER.warning("Graceful Union cancellation failed: %s", exc)
+                        else:
+                            self._retry_control_plane(
+                                state,
+                                "aborting_run",
+                                lambda: self.client.abort(run_name, reason=f"OPEVA job {backend_status}"),
+                            )
+                    elif backend_status in {"canceled", "stopped"} or (
+                        now - cancel_requested_at
+                    ) >= self.config.graceful_stop_timeout_seconds:
                         self._retry_control_plane(
                             state,
                             "aborting_run",
-                            lambda: self.client.abort(run_name, reason=f"OPEVA job {backend_status}"),
+                            lambda: self.client.abort(run_name, reason="OPEVA graceful cancellation timeout"),
                         )
-                elif backend_status in {"canceled", "stopped"} or (
-                    now - cancel_requested_at
-                ) >= self.config.graceful_stop_timeout_seconds:
-                    self._retry_control_plane(
-                        state,
-                        "aborting_run",
-                        lambda: self.client.abort(run_name, reason="OPEVA graceful cancellation timeout"),
+
+                stop_intent = str(state.get("requested_terminal_status") or "") in {"stopped", "canceled"}
+                if not stop_intent and not remote.terminal and (
+                    change_pod or remote.normalized_phase != last_phase
+                    or now - last_status_update >= self.config.status_update_interval_seconds
+                ):
+                    status = self._active_status(state)
+                    self.runtime._post_status(
+                        job_id,
+                        status,
+                        details=self._active_details(
+                            state, stage="union:running" if status == "running" else "union:provisioning"
+                        ),
                     )
+                    last_status_update = now
+                    last_phase = remote.normalized_phase
+                    self._save_state(state)
 
-            stop_intent = str(state.get("requested_terminal_status") or "") in {"stopped", "canceled"}
-            if not stop_intent and now - last_status_update >= self.config.status_update_interval_seconds:
-                status = "running" if state.get("started_at") else "setup"
-                self.runtime._post_status(
-                    job_id,
-                    status,
-                    details=self._active_details(
-                        state, stage="union:running" if status == "running" else "union:provisioning"
-                    ),
-                )
-                last_status_update = now
-                self._save_state(state)
+                if remote.terminal:
+                    break
+                if backend_status in _TERMINAL_BACKEND_STATUSES:
+                    break
+                self._closing.wait(self.config.poll_interval_seconds)
 
-            if remote.terminal:
-                break
-            if backend_status in _TERMINAL_BACKEND_STATUSES:
-                break
-            self._closing.wait(self.config.poll_interval_seconds)
-
-        if remote is not None and remote.terminal:
-            log_thread.join(timeout=15)
-        log_stop.set()
-        log_thread.join(timeout=1)
-        if log_result.get("error"):
-            self._append_log(log_path, f"[union-worker] Live logs unavailable: {log_result['error']}")
+        finally:
+            if log_pump:
+                log_thread, log_result, log_stop = log_pump
+                if remote is not None and remote.terminal:
+                    log_thread.join(timeout=15)
+                log_stop.set()
+                log_thread.join(timeout=1)
+                with log_lock:
+                    if log_result.get("error"):
+                        self._append_log(log_path, f"[union-worker] Live logs unavailable: {log_result['error']}")
         if self._closing.is_set() and (remote is None or not remote.terminal):
             self._save_state(state)
             return
@@ -1094,6 +1153,7 @@ class UnionExecutor(BaseExecutor):
             raise RuntimeError(f"No Union state was returned for run {run_name}")
         if remote.terminal:
             self._replay_final_events(state, log_path)
+            self._cleanup_remote_inputs(state, log_path)
 
         backend_status = self.runtime._fetch_status(job_id)
         if backend_status in _STOP_BACKEND_STATUSES:
@@ -1140,6 +1200,20 @@ class UnionExecutor(BaseExecutor):
         if runner_status and runner_status != "finished":
             error = f"Union runner ended with status {runner_status}"
         self._finalize_terminal(state, "failed", error=error)
+
+    def _cleanup_remote_inputs(self, state: dict[str, Any], log_path: Path) -> None:
+        urls = state.get("input_cleanup_urls")
+        if not isinstance(urls, dict):
+            return
+        for kind, url in list(urls.items()):
+            try:
+                self.client.delete_artifact(url)
+            except Exception:
+                # Signed credentials must stay out of public job logs.
+                self._append_log(log_path, f"[union-worker] Deferred cleanup of the remote {kind} object")
+            else:
+                urls.pop(kind)
+        self._save_state(state)
 
     def _delete_stopped_artifact_best_effort(
         self,

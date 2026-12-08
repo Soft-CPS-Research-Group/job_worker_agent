@@ -106,6 +106,7 @@ class UnionRunSnapshot:
     url: str | None = None
     gpu_wait_started_at: float | None = None
     gpu_running_at: float | None = None
+    pod_attempt: int | None = None
 
     @property
     def normalized_phase(self) -> str:
@@ -599,14 +600,15 @@ class FlyteUnionClient:
             name=rid.name, phase=str(action.phase), url=str(url),
             gpu_wait_started_at=times.get("WAITING_FOR_RESOURCES"),
             gpu_running_at=times.get("RUNNING"),
+            pod_attempt=action.attempts or None,
         )
 
-    def stream_logs(self, run_name: str) -> Iterator[str]:
+    def stream_logs(self, run_name: str, *, pod_attempt: int | None = None) -> Iterator[str]:
         self.initialize()
         from flyte.remote import Run
 
         run = Run.get(name=run_name)
-        yield from run.get_logs(filter_system=True, show_ts=False)
+        yield from run.get_logs(attempt=pod_attempt, filter_system=True, show_ts=False)
 
     def abort(self, run_name: str, reason: str) -> None:
         self.initialize()

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Mapping
 
 
@@ -19,7 +20,7 @@ def encode_event(kind: str, sequence: int, payload: Mapping[str, Any] | None = N
 
 def parse_event(line: str) -> dict[str, Any] | None:
     marker = line.find(EVENT_PREFIX)
-    if marker < 0 or "[algorithms]" in line[:marker]:
+    if marker < 0 or re.search(r"\[algorithms(?::[0-9a-f]{32})?\]", line[:marker]):
         return None
     raw = line[marker + len(EVENT_PREFIX) :].strip()
     try:
