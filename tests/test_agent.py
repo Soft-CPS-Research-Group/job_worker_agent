@@ -1,13 +1,16 @@
 import json
 import time
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import requests
 
 from worker_agent.agent import WorkerAgent
 from worker_agent.executors.base import StaleJobAttemptError
+from worker_agent.executors.docker_executor import DockerExecutor
 
 
 def test_worker_keeps_logs_and_storage_manifest_in_its_own_attempt(tmp_path):
@@ -262,6 +265,7 @@ def test_orphan_cleanup_removes_exited_job_container(tmp_path, monkeypatch):
     shared_dir = tmp_path / "shared"
     shared_dir.mkdir()
     session = DummySession()
+    session.status_responses.append("finished")
     active_container = DummyContainer(exit_code=0, logs=[b"ok\n"])
     orphan = LabeledContainer(job_id="old-job", worker_id="worker-a", status="exited")
     docker_client = CleanupAwareDockerClient(active_container, [orphan])
@@ -277,6 +281,36 @@ def test_orphan_cleanup_removes_exited_job_container(tmp_path, monkeypatch):
     )
     agent._run_job({"job_id": "job-clean", "config_path": "cfg.yaml", "job_name": "Demo"})
     assert orphan.removed is True
+
+
+def test_ten_slots_keep_starting_containers_and_share_pinned_pull(monkeypatch):
+    class Images:
+        pulls = 0
+
+        def get(self, image):
+            if not self.pulls:
+                raise LookupError(image)
+
+        def pull(self, image):
+            self.pulls += 1
+
+    containers = [LabeledContainer(job_id=str(n), worker_id="worker-a", status="created")
+                  for n in range(10)]
+    runtime = SimpleNamespace(worker_id="worker-a", _fetch_status=lambda _: "setup")
+    client = SimpleNamespace(images=Images())
+    executor = DockerExecutor(runtime, lambda: client)
+    monkeypatch.setattr(executor, "_list_job_labeled_containers", lambda _: containers)
+    barrier = threading.Barrier(10)
+
+    def start_slot(_):
+        barrier.wait(timeout=5)
+        executor._cleanup_orphan_job_containers(client, force=True)
+        executor._pull_image(client, "calof/simulator@sha256:" + "1" * 64)
+
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        list(pool.map(start_slot, range(10)))
+    assert all(not container.removed for container in containers)
+    assert client.images.pulls == 1
 
 
 def test_orphan_cleanup_keeps_running_container_when_backend_running(tmp_path):

@@ -1,6 +1,6 @@
 [project]
 name = "job-worker-agent"
-version = "0.8.8"
+version = "0.8.9"
 description = "Worker agent for the OPEVA job queue"
 authors = [
     {name = "OPEVA Team"}

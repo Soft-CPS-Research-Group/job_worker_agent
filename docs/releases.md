@@ -12,6 +12,10 @@ Default release owner: [@calofonseca](https://github.com/calofonseca).
 | Minor | New compatible executor capability or worker contract. | `0.4.x -> 0.5.0` |
 | Major | Breaking CLI, API or executor contract change. | `0.x -> 1.0.0` |
 
+## 0.8.9
+
+The Docker worker checks the Orchestrator before removing a job container. This protects containers during startup and result collection across concurrent slots. Slots using a digest-pinned image share the initial pull and reuse the local image.
+
 ## 0.8.8
 
 The Union worker reports provisioning when Flyte returns a job to its scheduler. Each Union pod attempt has its own progress, log cursor and terminal events. The worker follows a replacement pod using the same Union run and Orchestrator attempt, and recovers results from the successful pod. Deploy matching bridge and runner images.

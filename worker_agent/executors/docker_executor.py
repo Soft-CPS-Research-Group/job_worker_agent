@@ -15,7 +15,6 @@ from .base import BaseExecutor, StaleJobAttemptError, WorkerRuntime
 
 _LOGGER = logging.getLogger(__name__)
 _RUNNING_CONTAINER_STATES = {"running", "restarting"}
-_BACKEND_ACTIVE_JOB_STATUSES = {"launching", "dispatched", "running", "stop_requested"}
 _BACKEND_TERMINAL_OR_QUEUED_STATUSES = {"queued", "finished", "failed", "stopped", "canceled"}
 
 
@@ -35,6 +34,7 @@ class DockerExecutor(BaseExecutor):
             docker_client_factory = lambda: docker.DockerClient(base_url="unix://var/run/docker.sock")
         self._docker_client_factory = docker_client_factory
         self._docker_client_instance: Optional["docker.DockerClient"] = None
+        self._pinned_pull_lock = threading.Lock()
         self._cleanup_enabled = os.environ.get("WORKER_DOCKER_ORPHAN_CLEANUP", "1").strip().lower() in {
             "1",
             "true",
@@ -90,6 +90,14 @@ class DockerExecutor(BaseExecutor):
         if images_api is None or not hasattr(images_api, "pull"):
             return
 
+        if "@sha256:" in image_ref and hasattr(images_api, "get"):
+            # Slots starting the same immutable image share the first pull.
+            with self._pinned_pull_lock:
+                try:
+                    images_api.get(image_ref)
+                except Exception:
+                    self._pull_from_registry(images_api, image_ref)
+            return
         if self.pull_policy == "if-not-present" and hasattr(images_api, "get"):
             try:
                 images_api.get(image_ref)
@@ -97,6 +105,9 @@ class DockerExecutor(BaseExecutor):
             except Exception:
                 pass
 
+        self._pull_from_registry(images_api, image_ref)
+
+    def _pull_from_registry(self, images_api: Any, image_ref: str) -> None:
         try:
             images_api.pull(image_ref)
             _LOGGER.info("Pulled image %s before run (policy=%s)", image_ref, self.pull_policy)
@@ -232,49 +243,31 @@ class DockerExecutor(BaseExecutor):
 
             status = self._container_status(container)
             container_name = str(getattr(container, "name", "<unknown>"))
-            if status not in _RUNNING_CONTAINER_STATES:
-                try:
-                    container.remove(force=True)
-                    _LOGGER.info(
-                        "Removed stale job container '%s' (job=%s, state=%s)",
-                        container_name,
-                        job_id,
-                        status,
-                    )
-                except Exception as exc:  # pragma: no cover
-                    _LOGGER.warning(
-                        "Failed to remove stale job container '%s' (job=%s): %s",
-                        container_name,
-                        job_id,
-                        exc,
-                    )
-                continue
-
             backend_status = self.runtime._fetch_status(job_id)
-            if backend_status in _BACKEND_ACTIVE_JOB_STATUSES or backend_status is None:
-                # Keep healthy/unknown running jobs to avoid unsafe interruption.
+            if backend_status not in _BACKEND_TERMINAL_OR_QUEUED_STATUSES:
+                # A sibling slot may still be starting or collecting final output.
                 continue
-            if backend_status in _BACKEND_TERMINAL_OR_QUEUED_STATUSES:
+            if status in _RUNNING_CONTAINER_STATES:
                 try:
-                    if hasattr(container, "stop"):
-                        container.stop()
+                    container.stop()
                 except Exception:
                     pass
-                try:
-                    container.remove(force=True)
-                    _LOGGER.info(
-                        "Removed orphan running container '%s' (job=%s, backend_status=%s)",
-                        container_name,
-                        job_id,
-                        backend_status,
-                    )
-                except Exception as exc:  # pragma: no cover
-                    _LOGGER.warning(
-                        "Failed to remove orphan running container '%s' (job=%s): %s",
-                        container_name,
-                        job_id,
-                        exc,
-                    )
+            try:
+                container.remove(force=True)
+                _LOGGER.info(
+                    "Removed orphan job container '%s' (job=%s, state=%s, backend_status=%s)",
+                    container_name,
+                    job_id,
+                    status,
+                    backend_status,
+                )
+            except Exception as exc:
+                _LOGGER.warning(
+                    "Failed to remove orphan job container '%s' (job=%s): %s",
+                    container_name,
+                    job_id,
+                    exc,
+                )
 
     def on_startup(self) -> None:
         client = self._get_docker_client()
